@@ -19,18 +19,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2 MinGW-w64 GCC
+      - name: Setup MSYS2 UCRT64 GCC
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
 
       - name: Compile VkLayer_intel_pcache_fix.dll
+        shell: msys2 {0}
         run: |
-          & C:\msys64\mingw64\bin\gcc.exe -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          (Get-FileHash VkLayer_intel_pcache_fix.dll -Algorithm SHA256).Hash
+          gcc -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32
+          sha256sum VkLayer_intel_pcache_fix.dll
 
       - name: Validate launcher PowerShell syntax and JSON manifest
         run: |
