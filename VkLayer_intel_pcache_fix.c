@@ -86,6 +86,20 @@ static void my_memzero(void* dst, size_t n) {
     while (n--) *p++ = 0;
 }
 
+/* Freestanding memcpy/memset required by GCC 15+/16+ struct copies under -nostdlib */
+__attribute__((used)) void* memcpy(void* dst, const void* src, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+__attribute__((used)) void* memset(void* dst, int c, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    while (n--) *d++ = (unsigned char)c;
+    return dst;
+}
+
 /* Vulkan 1.3 types (Windows x64 LLP64) */
 typedef int32_t  VkResult;
 typedef void*    VkInstance;
