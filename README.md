@@ -7,6 +7,18 @@ A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache
 
 ---
 
+## Screenshots (Intel Iris Xe G7 80EU, `1280×720`, FSR 3 50%)
+
+| ETK Driver Experience Center — Bloom ON (`99% GPU @ 1150 MHz`) | ETK Driver Experience Center — Opt-in Bloom OFF (`100% GPU @ 1150 MHz`) |
+|---|---|
+| ![ETK Driver Experience Center — Bloom ON](docs/screenshots/driver_training_bloom_on.png) | ![ETK Driver Experience Center — Bloom OFF](docs/screenshots/driver_training_bloom_off.png) |
+
+**West Coast USA — Artifact-free Vulkan (`99% GPU @ 1200 MHz`, `56 °C`, zero exploding triangles):**
+
+![West Coast USA on Intel Iris Xe Vulkan](docs/screenshots/west_coast_usa_vulkan.png)
+
+---
+
 ## What It Fixes (8 Fixes in v6)
 
 | # | Issue on Intel Iris Xe (`igvk64.dll`) | Fix in `VkLayer_intel_pcache_fix` | Toggle (Env Var) |
