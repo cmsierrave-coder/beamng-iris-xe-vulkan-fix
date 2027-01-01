@@ -1,6 +1,6 @@
 /*
- * VK_LAYER_INTEL_pcache_fix (Production Build v6)
- * Fixes eight Intel Gen12 Iris Xe (igvk64.dll) bugs/bottlenecks in BeamNG.drive v0.41+:
+ * VK_LAYER_INTEL_pcache_fix (Production Build v6.1)
+ * Fixes nine Intel Gen12 Iris Xe (igvk64.dll) / BeamNG.drive v0.41+ Vulkan bugs & bottlenecks:
  *   1. Pipeline cache crash in igvk64.dll (vkGetPipelineCacheData / vkMergePipelineCaches):
  *      Synchronizes or skips cache serialization (INTEL_PCACHE_FIX_MODE=skip|sync|exclusive).
  *   2. Bindless descriptor heap overflow (VK_ERROR_FRAGMENTATION -> NULL pool crash at igvk64+0x708ac):
@@ -27,6 +27,12 @@
  *        TRANSFER->TRANSFER global memory barriers between disjoint staging/arena buffer writes.
  *      - INTEL_OPT_WAIT_STAGE=1 (default): Narrows swapchain vkAcquireNextImageKHR semaphore wait stage
  *        in vkQueueSubmit from ALL_COMMANDS (0x10000) to COLOR_ATTACHMENT_OUTPUT|TRANSFER (0x1400).
+ *   9. Permanent Vulkan Fullscreen resolution-switch & Alt-Tab mode-recovery fix (INTEL_FIX_FS_RES=1):
+ *      BeamNG v0.41 Vulkan drops exclusive fullscreen OS display mode ~1.5s after live resolution changes
+ *      and fails to re-apply it after Alt-Tab, shrinking the game into a top-left corner box. This hook
+ *      tracks sub-native fullscreen swapchains, restores the matching hardware display mode + full-screen
+ *      window placement on live switch / focus regain, and cleanly restores native desktop on Alt-Tab out,
+ *      switch to native/windowed, or exit.
  *
  * Zero-CRT freestanding Win64 DLL with zero per-frame profiling overhead.
  */
@@ -43,7 +49,78 @@ typedef struct { void* Ptr; } SRWLOCK;
 #define OPEN_ALWAYS           4u
 #define FILE_ATTRIBUTE_NORMAL 0x00000080u
 #define INVALID_HANDLE_VALUE  ((void*)(intptr_t)-1)
+#define DLL_PROCESS_DETACH    0u
 #define DLL_PROCESS_ATTACH    1u
+
+/* Minimal Win32 display/window types (Windows x64 LLP64) */
+typedef struct {
+    int32_t left, top, right, bottom;
+} RECT_Min;
+
+typedef struct {
+    uint32_t cbSize;
+    RECT_Min rcMonitor;
+    RECT_Min rcWork;
+    uint32_t dwFlags;
+    uint16_t szDevice[32];
+} MONITORINFOEXW_Min;
+
+typedef struct {
+    uint16_t dmDeviceName[32];
+    uint16_t dmSpecVersion;
+    uint16_t dmDriverVersion;
+    uint16_t dmSize;
+    uint16_t dmDriverExtra;
+    uint32_t dmFields;
+    int32_t  dmPositionX;
+    int32_t  dmPositionY;
+    uint32_t dmDisplayOrientation;
+    uint32_t dmDisplayFixedOutput;
+    int16_t  dmColor;
+    int16_t  dmDuplex;
+    int16_t  dmYResolution;
+    int16_t  dmTTOption;
+    int16_t  dmCollate;
+    uint16_t dmFormName[32];
+    uint16_t dmLogPixels;
+    uint32_t dmBitsPerPel;
+    uint32_t dmPelsWidth;
+    uint32_t dmPelsHeight;
+    uint32_t dmDisplayFlags;
+    uint32_t dmDisplayFrequency;
+    uint32_t dmICMMethod;
+    uint32_t dmICMIntent;
+    uint32_t dmMediaType;
+    uint32_t dmDitherType;
+    uint32_t dmReserved1;
+    uint32_t dmReserved2;
+    uint32_t dmPanningWidth;
+    uint32_t dmPanningHeight;
+} DEVMODEW_Min;
+
+_Static_assert(sizeof(MONITORINFOEXW_Min) == 104, "MONITORINFOEXW_Min size mismatch");
+_Static_assert(offsetof(MONITORINFOEXW_Min, szDevice) == 40, "MONITORINFOEXW_Min szDevice offset mismatch");
+_Static_assert(sizeof(DEVMODEW_Min) == 220, "DEVMODEW_Min size mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmSize) == 68, "DEVMODEW_Min dmSize offset mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmFields) == 72, "DEVMODEW_Min dmFields offset mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmDisplayFixedOutput) == 88, "DEVMODEW_Min dmDisplayFixedOutput offset mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmPelsWidth) == 172, "DEVMODEW_Min dmPelsWidth offset mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmPelsHeight) == 176, "DEVMODEW_Min dmPelsHeight offset mismatch");
+_Static_assert(offsetof(DEVMODEW_Min, dmDisplayFrequency) == 184, "DEVMODEW_Min dmDisplayFrequency offset mismatch");
+
+#define ENUM_CURRENT_SETTINGS_W   0xFFFFFFFFu
+#define ENUM_REGISTRY_SETTINGS_W  0xFFFFFFFEu
+#define DM_BITSPERPEL_W           0x00040000u
+#define DM_PELSWIDTH_W            0x00080000u
+#define DM_PELSHEIGHT_W           0x00100000u
+#define DM_DISPLAYFREQUENCY_W     0x00400000u
+#define GWL_STYLE_W               (-16)
+#define WS_CAPTION_W              0x00C00000u
+#define WS_THICKFRAME_W           0x00040000u
+#define SWP_NOZORDER_W            0x0004u
+#define SWP_NOACTIVATE_W          0x0010u
+#define SWP_ASYNCWINDOWPOS_W      0x4000u
+#define MONITOR_DEFAULTTONEAREST_W 2u
 
 __declspec(dllimport) void     InitializeSRWLock(SRWLOCK* SRWLock);
 __declspec(dllimport) void     AcquireSRWLockExclusive(SRWLOCK* SRWLock);
@@ -51,6 +128,7 @@ __declspec(dllimport) void     ReleaseSRWLockExclusive(SRWLOCK* SRWLock);
 __declspec(dllimport) void     AcquireSRWLockShared(SRWLOCK* SRWLock);
 __declspec(dllimport) void     ReleaseSRWLockShared(SRWLOCK* SRWLock);
 __declspec(dllimport) uint32_t GetEnvironmentVariableA(const char* lpName, char* lpBuffer, uint32_t nSize);
+__declspec(dllimport) uint32_t GetTickCount(void);
 __declspec(dllimport) void*    CreateFileA(const char* lpFileName, uint32_t dwDesiredAccess, uint32_t dwShareMode,
                                            void* lpSecurityAttributes, uint32_t dwCreationDisposition,
                                            uint32_t dwFlagsAndAttributes, void* hTemplateFile);
@@ -58,6 +136,40 @@ __declspec(dllimport) int      WriteFile(void* hFile, const void* lpBuffer, uint
                                          uint32_t* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) int      CloseHandle(void* hObject);
 __declspec(dllimport) int      DisableThreadLibraryCalls(void* hLibModule);
+__declspec(dllimport) void     Sleep(uint32_t dwMilliseconds);
+__declspec(dllimport) void*    CreateThread(void* lpThreadAttributes, size_t dwStackSize,
+                                            uint32_t (*lpStartAddress)(void*), void* lpParameter,
+                                            uint32_t dwCreationFlags, uint32_t* lpThreadId);
+__declspec(dllimport) uint32_t WaitForSingleObject(void* hHandle, uint32_t dwMilliseconds);
+typedef int32_t (*PFN_UnhandledExceptionFilter)(void*);
+__declspec(dllimport) PFN_UnhandledExceptionFilter SetUnhandledExceptionFilter(PFN_UnhandledExceptionFilter lpTopLevelExceptionFilter);
+
+__declspec(dllimport) int32_t  GetWindowLongW(void* hWnd, int32_t nIndex);
+__declspec(dllimport) void*    GetForegroundWindow(void);
+__declspec(dllimport) int      IsIconic(void* hWnd);
+__declspec(dllimport) int      GetWindowRect(void* hWnd, RECT_Min* lpRect);
+__declspec(dllimport) int      SetWindowPos(void* hWnd, void* hWndInsertAfter, int32_t X, int32_t Y,
+                                            int32_t cx, int32_t cy, uint32_t uFlags);
+__declspec(dllimport) void*    MonitorFromWindow(void* hwnd, uint32_t dwFlags);
+__declspec(dllimport) int      GetMonitorInfoW(void* hMonitor, MONITORINFOEXW_Min* lpmi);
+__declspec(dllimport) int      EnumDisplaySettingsW(const uint16_t* lpszDeviceName, uint32_t iModeNum, DEVMODEW_Min* lpDevMode);
+__declspec(dllimport) int32_t  ChangeDisplaySettingsExW(const uint16_t* lpszDeviceName, DEVMODEW_Min* lpDevMode,
+                                                        void* hwnd, uint32_t dwflags, void* lParam);
+
+/* Freestanding memcpy/memset for -nostdlib GCC 15/16 struct copies */
+__attribute__((used)) void* memcpy(void* dst, const void* src, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+__attribute__((used)) void* memset(void* dst, int c, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    unsigned char v = (unsigned char)c;
+    while (n--) *d++ = v;
+    return dst;
+}
 
 static int my_strcmp(const char* a, const char* b) {
     while (*a && (*a == *b)) { a++; b++; }
@@ -86,20 +198,6 @@ static void my_memzero(void* dst, size_t n) {
     while (n--) *p++ = 0;
 }
 
-/* Freestanding memcpy/memset required by GCC 15+/16+ struct copies under -nostdlib */
-__attribute__((used)) void* memcpy(void* dst, const void* src, size_t n) {
-    volatile unsigned char* d = (volatile unsigned char*)dst;
-    const unsigned char* s = (const unsigned char*)src;
-    while (n--) *d++ = *s++;
-    return dst;
-}
-
-__attribute__((used)) void* memset(void* dst, int c, size_t n) {
-    volatile unsigned char* d = (volatile unsigned char*)dst;
-    while (n--) *d++ = (unsigned char)c;
-    return dst;
-}
-
 /* Vulkan 1.3 types (Windows x64 LLP64) */
 typedef int32_t  VkResult;
 typedef void*    VkInstance;
@@ -114,6 +212,7 @@ typedef uint64_t VkDescriptorSetLayout;
 typedef uint64_t VkDescriptorSet;
 typedef uint64_t VkBuffer;
 typedef uint64_t VkImage;
+typedef uint64_t VkSurfaceKHR;
 typedef uint64_t VkSwapchainKHR;
 typedef uint64_t VkSemaphore;
 typedef uint64_t VkFence;
@@ -217,6 +316,38 @@ typedef struct VkSubmitInfo {
     uint32_t signalSemaphoreCount; const VkSemaphore* pSignalSemaphores;
 } VkSubmitInfo;
 
+typedef struct VkExtent2D {
+    uint32_t width; uint32_t height;
+} VkExtent2D;
+
+typedef struct VkWin32SurfaceCreateInfoKHR {
+    int32_t sType; const void* pNext; uint32_t flags; void* hinstance; void* hwnd;
+} VkWin32SurfaceCreateInfoKHR;
+
+typedef struct VkSwapchainCreateInfoKHR {
+    int32_t sType; const void* pNext; uint32_t flags;
+    VkSurfaceKHR surface;
+    uint32_t minImageCount; int32_t imageFormat; int32_t imageColorSpace;
+    VkExtent2D imageExtent;
+    uint32_t imageArrayLayers; uint32_t imageUsage; int32_t imageSharingMode;
+    uint32_t queueFamilyIndexCount; const uint32_t* pQueueFamilyIndices;
+    uint32_t preTransform; uint32_t compositeAlpha; int32_t presentMode; uint32_t clipped;
+    VkSwapchainKHR oldSwapchain;
+} VkSwapchainCreateInfoKHR;
+
+typedef struct VkPresentInfoKHR {
+    int32_t sType; const void* pNext;
+    uint32_t waitSemaphoreCount; const VkSemaphore* pWaitSemaphores;
+    uint32_t swapchainCount; const VkSwapchainKHR* pSwapchains;
+    const uint32_t* pImageIndices; VkResult* pResults;
+} VkPresentInfoKHR;
+
+_Static_assert(sizeof(VkWin32SurfaceCreateInfoKHR) == 40, "VkWin32SurfaceCreateInfoKHR size mismatch");
+_Static_assert(offsetof(VkWin32SurfaceCreateInfoKHR, hwnd) == 32, "VkWin32SurfaceCreateInfoKHR hwnd offset mismatch");
+_Static_assert(sizeof(VkSwapchainCreateInfoKHR) == 104, "VkSwapchainCreateInfoKHR size mismatch");
+_Static_assert(offsetof(VkSwapchainCreateInfoKHR, surface) == 24, "VkSwapchainCreateInfoKHR surface offset mismatch");
+_Static_assert(offsetof(VkSwapchainCreateInfoKHR, imageExtent) == 44, "VkSwapchainCreateInfoKHR imageExtent offset mismatch");
+
 typedef struct VkBaseInStructure { int32_t sType; const struct VkBaseInStructure* pNext; } VkBaseInStructure;
 typedef void (*PFN_vkVoidFunction)(void);
 typedef PFN_vkVoidFunction (*PFN_vkGetInstanceProcAddr)(VkInstance, const char*);
@@ -263,6 +394,10 @@ typedef void     (*PFN_vkCmdDrawIndexedIndirect)(VkCommandBuffer, VkBuffer, uint
 typedef void     (*PFN_vkCmdExecuteCommands)(VkCommandBuffer, uint32_t, const VkCommandBuffer*);
 typedef VkResult (*PFN_vkAcquireNextImageKHR)(VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore, VkFence, uint32_t*);
 typedef VkResult (*PFN_vkQueueSubmit)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
+typedef VkResult (*PFN_vkCreateWin32SurfaceKHR)(VkInstance, const VkWin32SurfaceCreateInfoKHR*, const void*, VkSurfaceKHR*);
+typedef void     (*PFN_vkDestroySurfaceKHR)(VkInstance, VkSurfaceKHR, const void*);
+typedef VkResult (*PFN_vkCreateSwapchainKHR)(VkDevice, const VkSwapchainCreateInfoKHR*, const void*, VkSwapchainKHR*);
+typedef void     (*PFN_vkDestroySwapchainKHR)(VkDevice, VkSwapchainKHR, const void*);
 
 typedef struct VkLayerInstanceLink {
     struct VkLayerInstanceLink* pNext;
@@ -302,6 +437,7 @@ static int g_no_bloom = 0;       /* opt-in DX12 Bloom-parity skip */
 static int g_opt_copy_batch = 1; /* v6: multi-bucket vkCmdCopyBuffer coalescing & contiguous merge */
 static int g_opt_t2t = 1;        /* v6: byte-range hazard-tracked T2T barrier elision */
 static int g_opt_wait_stage = 1; /* v6: swapchain acquire wait-stage narrowing */
+static int g_fix_fs_res = 1;     /* v6.1: fullscreen resolution-switch & Alt-Tab recovery */
 static char g_log_path[260];
 
 static int env_bool(const char* name, int def) {
@@ -329,6 +465,7 @@ static void init_config(void) {
         g_opt_copy_batch = env_bool("INTEL_OPT_COPY_BATCH", 1);
         g_opt_t2t        = env_bool("INTEL_OPT_T2T", 1);
         g_opt_wait_stage = env_bool("INTEL_OPT_WAIT_STAGE", 1);
+        g_fix_fs_res     = env_bool("INTEL_FIX_FS_RES", 1);
         my_memzero(buf, sizeof(buf));
         if (GetEnvironmentVariableA("INTEL_OPT_BARRIERS", buf, sizeof(buf)) > 0) {
             if (buf[0] == '0' || my_stricmp(buf, "false") == 0 || my_stricmp(buf, "off") == 0) g_opt_barriers = 0;
@@ -365,6 +502,8 @@ typedef struct InstanceEntry {
     PFN_vkEnumerateDeviceExtensionProperties next_enum_dev_ext;
     PFN_vkGetPhysicalDeviceFormatProperties next_get_fmt_props;
     PFN_vkGetPhysicalDeviceFormatProperties2 next_get_fmt_props2;
+    PFN_vkCreateWin32SurfaceKHR next_create_win32_surface;
+    PFN_vkDestroySurfaceKHR next_destroy_surface;
 } InstanceEntry;
 
 typedef struct DeviceEntry {
@@ -404,6 +543,8 @@ typedef struct DeviceEntry {
     PFN_vkCmdExecuteCommands next_exec;
     PFN_vkAcquireNextImageKHR next_acq;
     PFN_vkQueueSubmit next_qsub;
+    PFN_vkCreateSwapchainKHR next_create_swapchain;
+    PFN_vkDestroySwapchainKHR next_destroy_swapchain;
     SRWLOCK pcache_lock;
 } DeviceEntry;
 
@@ -532,6 +673,355 @@ static int consume_acq_sem(VkSemaphore s) {
     return 0;
 }
 
+/* --- Fix #9: Permanent Fullscreen Resolution-Switch & Alt-Tab Recovery --- */
+#define MAX_SURFACES 16
+typedef struct {
+    VkSurfaceKHR surface;
+    void* hwnd;
+} SurfaceSlot;
+
+typedef struct {
+    volatile int active;
+    int applied;
+    int was_fg;
+    int seen_fg;
+    VkSwapchainKHR swapchain;
+    VkSurfaceKHR surface;
+    void* hwnd;
+    uint32_t w, h, hz;
+    uint32_t nat_w, nat_h, nat_hz;
+    uint32_t mismatch_since;
+    uint32_t last_apply_ms;
+    uint32_t last_fg_regain_ms;
+    uint32_t auto_recoveries;
+    uint16_t dev_name[32];
+} FsState;
+
+static SRWLOCK     g_fs_lock = SRWLOCK_INIT;
+static SurfaceSlot g_surfaces[MAX_SURFACES];
+static FsState     g_fs;
+static void*       g_fs_thread = (void*)0;
+static volatile int g_fs_stop = 0;
+static PFN_UnhandledExceptionFilter g_prev_uef = (PFN_UnhandledExceptionFilter)0;
+static volatile int g_uef_installed = 0;
+
+static void wcs_copy32(uint16_t dst[32], const uint16_t src[32]) {
+    for (int i = 0; i < 31; ++i) {
+        dst[i] = src[i];
+        if (src[i] == 0) { dst[31] = 0; return; }
+    }
+    dst[31] = 0;
+}
+
+static void fs_record_surface(VkSurfaceKHR surf, void* hwnd) {
+    if (!surf || !hwnd) return;
+    AcquireSRWLockExclusive(&g_fs_lock);
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (g_surfaces[i].surface == surf || g_surfaces[i].surface == 0) {
+            g_surfaces[i].surface = surf;
+            g_surfaces[i].hwnd = hwnd;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_fs_lock);
+}
+
+static void* fs_lookup_surface_locked(VkSurfaceKHR surf) {
+    for (int i = 0; i < MAX_SURFACES; ++i) {
+        if (g_surfaces[i].surface == surf) return g_surfaces[i].hwnd;
+    }
+    return (void*)0;
+}
+
+static int fs_find_best_hz(const uint16_t* dev, uint32_t w, uint32_t h, uint32_t pref_hz, uint32_t* out_hz) {
+    DEVMODEW_Min dm;
+    uint32_t best = 0;
+    for (uint32_t idx = 0; idx < 2048u; ++idx) {
+        my_memzero(&dm, sizeof(dm));
+        dm.dmSize = (uint16_t)sizeof(dm);
+        if (!EnumDisplaySettingsW(dev, idx, &dm)) break;
+        if (dm.dmBitsPerPel == 32 && dm.dmPelsWidth == w && dm.dmPelsHeight == h) {
+            if (dm.dmDisplayFrequency == pref_hz) { *out_hz = pref_hz; return 1; }
+            if (dm.dmDisplayFrequency > best) best = dm.dmDisplayFrequency;
+        }
+    }
+    if (best > 0) { *out_hz = best; return 1; }
+    return 0;
+}
+
+static int fs_get_monitor_dev(void* hwnd, uint16_t dev_out[32], RECT_Min* rc_out) {
+    void* mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST_W);
+    if (!mon) return 0;
+    MONITORINFOEXW_Min mi;
+    my_memzero(&mi, sizeof(mi));
+    mi.cbSize = (uint32_t)sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return 0;
+    wcs_copy32(dev_out, mi.szDevice);
+    if (rc_out) *rc_out = mi.rcMonitor;
+    return 1;
+}
+
+static void fs_apply_mode_locked(int force_promote) {
+    const uint16_t* dev = g_fs.dev_name[0] ? g_fs.dev_name : (const uint16_t*)0;
+    DEVMODEW_Min cur;
+    my_memzero(&cur, sizeof(cur));
+    cur.dmSize = (uint16_t)sizeof(cur);
+    int need_switch = 1;
+    if (!force_promote && EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS_W, &cur)) {
+        if (cur.dmPelsWidth == g_fs.w && cur.dmPelsHeight == g_fs.h) need_switch = 0;
+    }
+    if (need_switch) {
+        DEVMODEW_Min dm;
+        my_memzero(&dm, sizeof(dm));
+        dm.dmSize = (uint16_t)sizeof(dm);
+        dm.dmFields = DM_BITSPERPEL_W | DM_PELSWIDTH_W | DM_PELSHEIGHT_W | DM_DISPLAYFREQUENCY_W;
+        dm.dmBitsPerPel = 32u;
+        dm.dmPelsWidth = g_fs.w;
+        dm.dmPelsHeight = g_fs.h;
+        dm.dmDisplayFrequency = g_fs.hz;
+        /* dwFlags=0: non-persistent dynamic mode (does NOT touch registry, does NOT randomly
+         * revert under Windows 11 DWM like CDS_FULLSCREEN does; restored to registry native
+         * on Alt-Tab out, switch to native/windowed, clean exit, or crash). */
+        int32_t r = ChangeDisplaySettingsExW(dev, &dm, (void*)0, 0, (void*)0);
+        if (r == 0) {
+            g_fs.applied = 1;
+            g_fs.last_apply_ms = GetTickCount();
+            layer_log("fs_fix: applied dynamic display mode");
+        }
+    } else {
+        g_fs.applied = 1;
+    }
+    /* Ensure borderless fullscreen window covers the switched display from its top-left origin */
+    RECT_Min mon_rc = { 0, 0, (int32_t)g_fs.w, (int32_t)g_fs.h };
+    uint16_t tmp_dev[32];
+    fs_get_monitor_dev(g_fs.hwnd, tmp_dev, &mon_rc);
+    RECT_Min win_rc;
+    if (!GetWindowRect(g_fs.hwnd, &win_rc) ||
+        win_rc.left != mon_rc.left || win_rc.top != mon_rc.top ||
+        (win_rc.right - win_rc.left) != (int32_t)g_fs.w ||
+        (win_rc.bottom - win_rc.top) != (int32_t)g_fs.h) {
+        SetWindowPos(g_fs.hwnd, (void*)0, mon_rc.left, mon_rc.top,
+                     (int32_t)g_fs.w, (int32_t)g_fs.h, SWP_NOZORDER_W | SWP_NOACTIVATE_W | SWP_ASYNCWINDOWPOS_W);
+    }
+}
+
+static void fs_restore_desktop_locked(void) {
+    if (!g_fs.applied && !g_fs.active) return;
+    const uint16_t* dev = g_fs.dev_name[0] ? g_fs.dev_name : (const uint16_t*)0;
+    DEVMODEW_Min cur;
+    my_memzero(&cur, sizeof(cur));
+    cur.dmSize = (uint16_t)sizeof(cur);
+    int need_restore = 1;
+    if (g_fs.nat_w > 0 && EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS_W, &cur)) {
+        if (cur.dmPelsWidth == g_fs.nat_w && cur.dmPelsHeight == g_fs.nat_h) need_restore = 0;
+    }
+    if (need_restore) {
+        ChangeDisplaySettingsExW(dev, (DEVMODEW_Min*)0, (void*)0, 0, (void*)0);
+        layer_log("fs_fix: restored native desktop display mode");
+    }
+    g_fs.applied = 0;
+}
+
+static int32_t fs_unhandled_exception(void* ep) {
+    if (g_fs.applied || g_fs.active) {
+        const uint16_t* dev = g_fs.dev_name[0] ? g_fs.dev_name : (const uint16_t*)0;
+        ChangeDisplaySettingsExW(dev, (DEVMODEW_Min*)0, (void*)0, 0, (void*)0);
+        g_fs.applied = 0;
+    }
+    return g_prev_uef ? g_prev_uef(ep) : 0;
+}
+
+static void fs_ensure_crash_guard(void) {
+    int exp = 0;
+    if (__atomic_compare_exchange_n(&g_uef_installed, &exp, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        g_prev_uef = SetUnhandledExceptionFilter(fs_unhandled_exception);
+    }
+}
+
+static uint32_t fs_watch_thread(void* param) {
+    (void)param;
+    while (!__atomic_load_n(&g_fs_stop, __ATOMIC_ACQUIRE)) {
+        Sleep(50u);
+        if (__atomic_load_n(&g_fs_stop, __ATOMIC_ACQUIRE)) break;
+        if (!__atomic_load_n(&g_fs.active, __ATOMIC_ACQUIRE)) continue;
+
+        AcquireSRWLockExclusive(&g_fs_lock);
+        if (!g_fs.active || !g_fs.hwnd) {
+            ReleaseSRWLockExclusive(&g_fs_lock);
+            continue;
+        }
+        int fg = (GetForegroundWindow() == g_fs.hwnd && !IsIconic(g_fs.hwnd));
+        uint32_t now = GetTickCount();
+
+        if (!fg) {
+            if (g_fs.was_fg) {
+                g_fs.was_fg = 0;
+                g_fs.mismatch_since = 0;
+                fs_restore_desktop_locked();
+            }
+            ReleaseSRWLockExclusive(&g_fs_lock);
+            continue;
+        }
+
+        /* Foreground: verify window did not switch to windowed mode */
+        uint32_t style = (uint32_t)GetWindowLongW(g_fs.hwnd, GWL_STYLE_W);
+        if ((style & (WS_CAPTION_W | WS_THICKFRAME_W)) != 0) {
+            fs_restore_desktop_locked();
+            __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
+            g_fs.swapchain = 0;
+            layer_log("fs_fix: disarmed (window gained caption/border)");
+            ReleaseSRWLockExclusive(&g_fs_lock);
+            continue;
+        }
+
+        if (!g_fs.was_fg) {
+            /* Focus gained / Alt-Tab back in: immediately apply target fullscreen mode */
+            g_fs.was_fg = 1;
+            g_fs.seen_fg = 1;
+            g_fs.last_fg_regain_ms = now ? now : 1u;
+            g_fs.mismatch_since = 0;
+            g_fs.auto_recoveries = 0;
+            fs_apply_mode_locked(1);
+            ReleaseSRWLockExclusive(&g_fs_lock);
+            continue;
+        }
+
+        /* Single-shot recovery if OS display unexpectedly reverted while foreground (never loops) */
+        if (g_fs.auto_recoveries < 1u) {
+            const uint16_t* dev = g_fs.dev_name[0] ? g_fs.dev_name : (const uint16_t*)0;
+            DEVMODEW_Min cur;
+            my_memzero(&cur, sizeof(cur));
+            cur.dmSize = (uint16_t)sizeof(cur);
+            if (EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS_W, &cur)) {
+                if (cur.dmPelsWidth != g_fs.w || cur.dmPelsHeight != g_fs.h) {
+                    if (g_fs.mismatch_since == 0) {
+                        g_fs.mismatch_since = now ? now : 1u;
+                    } else if ((uint32_t)(now - g_fs.mismatch_since) >= 350u &&
+                               (g_fs.last_apply_ms == 0 || (uint32_t)(now - g_fs.last_apply_ms) >= 1500u)) {
+                        g_fs.mismatch_since = 0;
+                        g_fs.auto_recoveries++;
+                        fs_apply_mode_locked(1);
+                    }
+                } else {
+                    g_fs.mismatch_since = 0;
+                }
+            }
+        }
+        ReleaseSRWLockExclusive(&g_fs_lock);
+    }
+    return 0;
+}
+
+static void fs_ensure_watcher_locked(void) {
+    if (g_fs_thread) return;
+    __atomic_store_n(&g_fs_stop, 0, __ATOMIC_RELEASE);
+    g_fs_thread = CreateThread((void*)0, 0, fs_watch_thread, (void*)0, 0, (uint32_t*)0);
+}
+
+static void fs_on_swapchain_created(VkSwapchainKHR sc, VkSurfaceKHR surf, uint32_t w, uint32_t h) {
+    AcquireSRWLockExclusive(&g_fs_lock);
+    void* hwnd = fs_lookup_surface_locked(surf);
+    if (!hwnd) { ReleaseSRWLockExclusive(&g_fs_lock); return; }
+
+    uint16_t dev[32];
+    my_memzero(dev, sizeof(dev));
+    RECT_Min mon_rc = { 0, 0, 0, 0 };
+    if (!fs_get_monitor_dev(hwnd, dev, &mon_rc)) { ReleaseSRWLockExclusive(&g_fs_lock); return; }
+
+    DEVMODEW_Min reg;
+    my_memzero(&reg, sizeof(reg));
+    reg.dmSize = (uint16_t)sizeof(reg);
+    if (!EnumDisplaySettingsW(dev, ENUM_REGISTRY_SETTINGS_W, &reg) || reg.dmPelsWidth == 0) {
+        ReleaseSRWLockExclusive(&g_fs_lock);
+        return;
+    }
+
+    uint32_t style = (uint32_t)GetWindowLongW(hwnd, GWL_STYLE_W);
+    int is_borderless_style = ((style & (WS_CAPTION_W | WS_THICKFRAME_W)) == 0);
+    int is_sub_native = ((w < reg.dmPelsWidth || h < reg.dmPelsHeight) &&
+                         w <= reg.dmPelsWidth && h <= reg.dmPelsHeight &&
+                         w >= 640u && h >= 480u);
+    int fg = (GetForegroundWindow() == hwnd && !IsIconic(hwnd));
+    uint32_t now = GetTickCount();
+    uint32_t best_hz = 0;
+
+    if (is_borderless_style && is_sub_native && fs_find_best_hz(dev, w, h, reg.dmDisplayFrequency, &best_hz)) {
+        int res_changed = (!g_fs.active || g_fs.w != w || g_fs.h != h);
+        wcs_copy32(g_fs.dev_name, dev);
+        g_fs.swapchain = sc;
+        g_fs.surface = surf;
+        g_fs.hwnd = hwnd;
+        g_fs.w = w;
+        g_fs.h = h;
+        g_fs.hz = best_hz;
+        g_fs.nat_w = reg.dmPelsWidth;
+        g_fs.nat_h = reg.dmPelsHeight;
+        g_fs.nat_hz = reg.dmDisplayFrequency;
+        g_fs.mismatch_since = 0;
+        g_fs.auto_recoveries = 0;
+        g_fs.was_fg = fg;
+        if (fg) g_fs.seen_fg = 1;
+        __atomic_store_n(&g_fs.active, 1, __ATOMIC_RELEASE);
+        fs_ensure_crash_guard();
+        fs_ensure_watcher_locked();
+        layer_log("fs_fix: armed for sub-native fullscreen swapchain");
+        /* Promote BeamNG's temporary CDS_FULLSCREEN mode to stable non-persistent dynamic mode */
+        if (fg) fs_apply_mode_locked(res_changed || !g_fs.applied);
+    } else if (g_fs.active && is_borderless_style &&
+               w == reg.dmPelsWidth && h == reg.dmPelsHeight &&
+               (!fg || !g_fs.was_fg || (g_fs.last_fg_regain_ms != 0 && (uint32_t)(now - g_fs.last_fg_regain_ms) < 4000u))) {
+        /* Swapchain rebuilt at native desktop res while Alt-Tabbed out (or right during Alt-Tab return):
+         * keep armed at the user's chosen sub-native fullscreen target! */
+        g_fs.swapchain = sc;
+        g_fs.surface = surf;
+        g_fs.hwnd = hwnd;
+        if (fg) {
+            g_fs.was_fg = 1;
+            g_fs.seen_fg = 1;
+            g_fs.mismatch_since = 0;
+            g_fs.auto_recoveries = 0;
+            layer_log("fs_fix: focus-regain native swapchain -> restoring target fullscreen mode");
+            fs_apply_mode_locked(1);
+        } else {
+            g_fs.was_fg = 0;
+            layer_log("fs_fix: background native swapchain (kept armed for Alt-Tab return)");
+        }
+    } else {
+        if (g_fs.active || g_fs.applied) {
+            fs_restore_desktop_locked();
+            __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
+            g_fs.swapchain = 0;
+            layer_log("fs_fix: disarmed (native/windowed swapchain)");
+            if (is_borderless_style && w == reg.dmPelsWidth && h == reg.dmPelsHeight) {
+                RECT_Min nrc = { 0, 0, (int32_t)w, (int32_t)h };
+                uint16_t tmp_dev[32];
+                fs_get_monitor_dev(hwnd, tmp_dev, &nrc);
+                SetWindowPos(hwnd, (void*)0, nrc.left, nrc.top,
+                             (int32_t)w, (int32_t)h, SWP_NOZORDER_W | SWP_NOACTIVATE_W | SWP_ASYNCWINDOWPOS_W);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_fs_lock);
+}
+
+static void fs_shutdown_cleanup(int from_dll_detach) {
+    __atomic_store_n(&g_fs_stop, 1, __ATOMIC_RELEASE);
+    void* th = (void*)0;
+    AcquireSRWLockExclusive(&g_fs_lock);
+    th = g_fs_thread;
+    g_fs_thread = (void*)0;
+    if (g_fs.active || g_fs.applied) {
+        fs_restore_desktop_locked();
+        __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
+        g_fs.swapchain = 0;
+    }
+    ReleaseSRWLockExclusive(&g_fs_lock);
+    if (th) {
+        if (!from_dll_detach) WaitForSingleObject(th, 250u);
+        CloseHandle(th);
+    }
+}
+
 static VkLayerInstanceCreateInfo* find_instance_link_info(const void* pCreateInfo) {
     const VkBaseInStructure* cur = ((const VkBaseInStructure*)pCreateInfo)->pNext;
     while (cur) {
@@ -600,6 +1090,8 @@ static VkResult my_vkCreateInstance(const void* pCreateInfo, const void* pAlloca
                 if (!g_instances[i].next_get_fmt_props2) {
                     g_instances[i].next_get_fmt_props2 = (PFN_vkGetPhysicalDeviceFormatProperties2)fpGipa(*pInstance, "vkGetPhysicalDeviceFormatProperties2KHR");
                 }
+                g_instances[i].next_create_win32_surface = (PFN_vkCreateWin32SurfaceKHR)fpGipa(*pInstance, "vkCreateWin32SurfaceKHR");
+                g_instances[i].next_destroy_surface = (PFN_vkDestroySurfaceKHR)fpGipa(*pInstance, "vkDestroySurfaceKHR");
                 break;
             }
         }
@@ -669,8 +1161,49 @@ static void my_vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDev
     }
 }
 
+static VkResult my_vkCreateWin32SurfaceKHR(VkInstance instance,
+                                           const VkWin32SurfaceCreateInfoKHR* pCreateInfo,
+                                           const void* pAllocator,
+                                           VkSurfaceKHR* pSurface) {
+    InstanceEntry* inst = instance ? find_instance(get_dispatch_key(instance)) : (InstanceEntry*)0;
+    if (!inst) return VK_ERROR_INITIALIZATION_FAILED;
+    PFN_vkCreateWin32SurfaceKHR next_fn = inst->next_create_win32_surface;
+    if (!next_fn && inst->next_gipa) next_fn = (PFN_vkCreateWin32SurfaceKHR)inst->next_gipa(instance, "vkCreateWin32SurfaceKHR");
+    if (!next_fn) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = next_fn(instance, pCreateInfo, pAllocator, pSurface);
+    if (r == VK_SUCCESS && g_fix_fs_res && pCreateInfo && pSurface && *pSurface && pCreateInfo->hwnd) {
+        fs_record_surface(*pSurface, pCreateInfo->hwnd);
+    }
+    return r;
+}
+
+static void my_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const void* pAllocator) {
+    InstanceEntry* inst = instance ? find_instance(get_dispatch_key(instance)) : (InstanceEntry*)0;
+    if (g_fix_fs_res && surface) {
+        AcquireSRWLockExclusive(&g_fs_lock);
+        if (g_fs.surface == surface && (g_fs.active || g_fs.applied)) {
+            fs_restore_desktop_locked();
+            __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
+            g_fs.swapchain = 0;
+            g_fs.surface = 0;
+        }
+        for (int i = 0; i < MAX_SURFACES; ++i) {
+            if (g_surfaces[i].surface == surface) {
+                g_surfaces[i].surface = 0;
+                g_surfaces[i].hwnd = (void*)0;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_fs_lock);
+    }
+    if (!inst) return;
+    PFN_vkDestroySurfaceKHR next_fn = inst->next_destroy_surface;
+    if (!next_fn && inst->next_gipa) next_fn = (PFN_vkDestroySurfaceKHR)inst->next_gipa(instance, "vkDestroySurfaceKHR");
+    if (next_fn) next_fn(instance, surface, pAllocator);
+}
+
 static void my_vkDestroyInstance(VkInstance instance, const void* pAllocator) {
     if (!instance) return;
+    if (g_fix_fs_res) fs_shutdown_cleanup(0);
     void* key = get_dispatch_key(instance);
     PFN_vkDestroyInstance next_fn = (PFN_vkDestroyInstance)0;
     AcquireSRWLockExclusive(&g_table_lock);
@@ -749,19 +1282,22 @@ static VkResult my_vkCreateDevice(VkPhysicalDevice physicalDevice, const void* p
                 e->next_exec     = (PFN_vkCmdExecuteCommands)fpGdpa(dev, "vkCmdExecuteCommands");
                 e->next_acq      = (PFN_vkAcquireNextImageKHR)fpGdpa(dev, "vkAcquireNextImageKHR");
                 e->next_qsub     = (PFN_vkQueueSubmit)fpGdpa(dev, "vkQueueSubmit");
+                e->next_create_swapchain  = (PFN_vkCreateSwapchainKHR)fpGdpa(dev, "vkCreateSwapchainKHR");
+                e->next_destroy_swapchain = (PFN_vkDestroySwapchainKHR)fpGdpa(dev, "vkDestroySwapchainKHR");
                 InitializeSRWLock(&e->pcache_lock);
                 __atomic_store_n(&g_primary_dev, e, __ATOMIC_RELEASE);
                 break;
             }
         }
         ReleaseSRWLockExclusive(&g_table_lock);
-        layer_log("vkCreateDevice OK (v6: bindless16k+fsr3+async+nodiag+baropt+copybatch+t2t+waitstage)");
+        layer_log("vkCreateDevice OK (v6.1: bindless16k+fsr3+async+nodiag+baropt+copybatch+t2t+waitstage+fsres)");
     }
     return res;
 }
 
 static void my_vkDestroyDevice(VkDevice device, const void* pAllocator) {
     if (!device) return;
+    if (g_fix_fs_res) fs_shutdown_cleanup(0);
     void* key = get_dispatch_key(device);
     PFN_vkDestroyDevice next_fn = (PFN_vkDestroyDevice)0;
     AcquireSRWLockExclusive(&g_table_lock);
@@ -1221,6 +1757,28 @@ static VkResult my_qsub(VkQueue q, uint32_t sc, const VkSubmitInfo* si, VkFence 
     return e->next_qsub(q, sc, si, f);
 }
 
+static VkResult my_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
+                                        const void* pAllocator, VkSwapchainKHR* pSwapchain) {
+    DeviceEntry* e = find_device(get_dispatch_key(device));
+    if (!e || !e->next_create_swapchain) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = e->next_create_swapchain(device, pCreateInfo, pAllocator, pSwapchain);
+    if (r == VK_SUCCESS && g_fix_fs_res && pCreateInfo && pSwapchain && *pSwapchain) {
+        fs_on_swapchain_created(*pSwapchain, pCreateInfo->surface,
+                                pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height);
+    }
+    return r;
+}
+
+static void my_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const void* pAllocator) {
+    DeviceEntry* e = find_device(get_dispatch_key(device));
+    if (g_fix_fs_res && swapchain) {
+        AcquireSRWLockExclusive(&g_fs_lock);
+        if (g_fs.swapchain == swapchain) g_fs.swapchain = 0;
+        ReleaseSRWLockExclusive(&g_fs_lock);
+    }
+    if (e && e->next_destroy_swapchain) e->next_destroy_swapchain(device, swapchain, pAllocator);
+}
+
 VK_LAYER_EXPORT PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice device, const char* pName) {
     if (!pName) return (PFN_vkVoidFunction)0;
     if (my_strcmp(pName, "vkGetDeviceProcAddr") == 0)          return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
@@ -1263,6 +1821,10 @@ VK_LAYER_EXPORT PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice device, const ch
         if (my_strcmp(pName, "vkAcquireNextImageKHR") == 0)    return (PFN_vkVoidFunction)my_acq;
         if (my_strcmp(pName, "vkQueueSubmit") == 0)            return (PFN_vkVoidFunction)my_qsub;
     }
+    if (g_fix_fs_res) {
+        if (my_strcmp(pName, "vkCreateSwapchainKHR") == 0)     return (PFN_vkVoidFunction)my_vkCreateSwapchainKHR;
+        if (my_strcmp(pName, "vkDestroySwapchainKHR") == 0)    return (PFN_vkVoidFunction)my_vkDestroySwapchainKHR;
+    }
     if (g_mode != 2) {
         if (my_strcmp(pName, "vkCreateGraphicsPipelines") == 0) return (PFN_vkVoidFunction)my_vkCreateGraphicsPipelines;
         if (my_strcmp(pName, "vkCreateComputePipelines") == 0)  return (PFN_vkVoidFunction)my_vkCreateComputePipelines;
@@ -1285,6 +1847,10 @@ VK_LAYER_EXPORT PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance instance, co
     if (my_strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0)  return (PFN_vkVoidFunction)my_vkGetPhysicalDeviceFormatProperties;
     if (my_strcmp(pName, "vkGetPhysicalDeviceFormatProperties2") == 0 ||
         my_strcmp(pName, "vkGetPhysicalDeviceFormatProperties2KHR") == 0) return (PFN_vkVoidFunction)my_vkGetPhysicalDeviceFormatProperties2;
+    if (g_fix_fs_res) {
+        if (my_strcmp(pName, "vkCreateWin32SurfaceKHR") == 0)  return (PFN_vkVoidFunction)my_vkCreateWin32SurfaceKHR;
+        if (my_strcmp(pName, "vkDestroySurfaceKHR") == 0)      return (PFN_vkVoidFunction)my_vkDestroySurfaceKHR;
+    }
     if (my_strcmp(pName, "vkGetDeviceProcAddr") == 0)   return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
     if (!instance) return (PFN_vkVoidFunction)0;
     InstanceEntry* inst = find_instance(get_dispatch_key(instance));
@@ -1302,7 +1868,10 @@ VK_LAYER_EXPORT VkResult vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayer
 }
 
 int DllMain(void* hinstDLL, uint32_t fdwReason, void* lpvReserved) {
-    (void)lpvReserved;
-    if (fdwReason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(hinstDLL);
+    if (fdwReason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hinstDLL);
+    } else if (fdwReason == DLL_PROCESS_DETACH && lpvReserved == (void*)0) {
+        if (g_fix_fs_res) fs_shutdown_cleanup(1);
+    }
     return 1;
 }

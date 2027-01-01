@@ -29,7 +29,7 @@ jobs:
       - name: Compile VkLayer_intel_pcache_fix.dll
         shell: msys2 {0}
         run: |
-          gcc -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32
+          gcc -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32 -luser32
           sha256sum VkLayer_intel_pcache_fix.dll
 
       - name: Validate launcher PowerShell syntax and JSON manifest

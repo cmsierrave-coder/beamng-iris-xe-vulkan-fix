@@ -5,8 +5,8 @@
     "type": "GLOBAL",
     "library_path": ".\\VkLayer_intel_pcache_fix.dll",
     "api_version": "1.3.0",
-    "implementation_version": "6",
-    "description": "Intel Iris Xe BeamNG Vulkan v6: pcache fix, bindless 16k cap, FSR3 pool cap, async submit, diag ext hide, Gen12 barrier opt, CopyBuffer batching + T2T elision + wait-stage opt, opt-in Bloom skip",
+    "implementation_version": "7",
+    "description": "Intel Iris Xe BeamNG Vulkan v6.1: pcache fix, bindless 16k cap, FSR3 pool cap, async submit, diag ext hide, Gen12 barrier opt, CopyBuffer batching + T2T elision + wait-stage opt, fullscreen resolution/Alt-Tab recovery, opt-in Bloom skip",
     "functions": {
       "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
       "vkGetDeviceProcAddr": "vkGetDeviceProcAddr"

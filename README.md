@@ -1,4 +1,4 @@
-# BeamNG.drive Intel Iris Xe Vulkan Fix (v6)
+# BeamNG.drive Intel Iris Xe Vulkan Fix (v6.1)
 
 A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache_fix.dll`) and custom launcher that fixes crashes, exploding triangle artifacts, AMD FSR 3 initialization errors, and GPU under-utilization in **BeamNG.drive (v0.41+)** on **Intel Gen12 Iris Xe** integrated GPUs (`igvk64.dll`) — without modifying any game files or lowering graphics quality.
 
@@ -19,7 +19,7 @@ A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache
 
 ---
 
-## What It Fixes (8 Fixes in v6)
+## What It Fixes (9 Fixes in v6.1)
 
 | # | Issue on Intel Iris Xe (`igvk64.dll`) | Fix in `VkLayer_intel_pcache_fix` | Toggle (Env Var) |
 |---|---|---|---|
@@ -31,6 +31,7 @@ A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache
 | **6** | ~105 overly broad `ALL_COMMANDS` / `MEMORY_READ` / `MEMORY_WRITE` pipeline barriers per frame triggering unnecessary Gen12 `PIPE_CONTROL` flushes | Narrows five verified barrier patterns to their exact spec-required stages/accesses (+ lock-free primary-device dispatch) | `INTEL_OPT_BARRIERS=2` (`2`=full, `1`=conservative, `0`=off) |
 | **7** | **Opt-in DX12 Bloom Parity:** On Iris Xe, BeamNG's DX12 renderer automatically skips `PostFxBloom` (`R11G11B10_FLOAT` lacks UAV typed load), whereas Vulkan runs the full ~1.1 ms compute Bloom mip chain | Opt-in `INTEL_NO_BLOOM=1` clears `VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT` on `VK_FORMAT_B10G11R11_UFLOAT_PACK32`, cleanly triggering BeamNG's native C++ Bloom-skip path (**+2–3% FPS**, ~0.4% daylight RGB diff, matches DX12) | `INTEL_NO_BLOOM=0` (default **OFF**; checkbox in launcher) |
 | **8** | Hundreds of tiny 112-byte `vkCmdCopyBuffer` commands (~673/frame) + ~36 redundant `TRANSFER→TRANSFER` global barriers + `ALL_COMMANDS` swapchain acquire wait stage | Multi-bucket `vkCmdCopyBuffer` batching & contiguous slice merging + byte-range hazard-tracked `T2T` barrier elision + narrowing swapchain acquire semaphore wait stage to `COLOR_ATTACHMENT_OUTPUT\|TRANSFER` | `INTEL_OPT_COPY_BATCH=1`, `INTEL_OPT_T2T=1`, `INTEL_OPT_WAIT_STAGE=1` (all default `1`) |
+| **9** | Sub-native Fullscreen resolution changes & Alt-Tab leave BeamNG Vulkan stuck in a top-left box or reverting to `1080p` | Zero-overhead focus watcher promotes temporary `CDS_FULLSCREEN` switches to a non-persistent dynamic display mode, aligns the borderless window to `(0, 0, w, h)`, restores native desktop on Alt-Tab out / exit / crash, and re-applies your chosen resolution on Alt-Tab back in | `INTEL_FIX_FS_RES=1` (default `1`) |
 
 ---
 
@@ -58,7 +59,7 @@ Tested on **Dell Inspiron 15 3520 — Intel Core i5-1135G7 (Tiger Lake 4C/8T), I
 ### Option A — Ready-to-Use Release Zip (Recommended)
 1. Download `beamng-iris-xe-vulkan-fix-win64.zip` from **[Releases](../../releases)** and extract it anywhere (for example `C:\Tools\beamng-iris-xe-vulkan-fix\`).
 2. Double-click **`beamng-launcher.cmd`** (it automatically detects your Steam `BeamNG.drive.exe` across all Steam library folders, or lets you browse to it once).
-3. Click **`Launch (Vulkan v6 - Full GPU + FSR 3)`** (or optionally tick **Skip Compute Bloom** for DX12 parity).
+3. Click **`Launch (Vulkan v6.1 - Bloom ON)`** or **`Launch (Vulkan v6.1 - Bloom OFF, +2-3% FPS)`** (DX12 parity).
 
 ### Option B — Integrate Directly into Steam
 In Steam → right-click **BeamNG.drive** → **Properties** → **General** → **Launch Options**:
@@ -67,20 +68,20 @@ In Steam → right-click **BeamNG.drive** → **Properties** → **General** →
 ```
 Now clicking **Play** in Steam opens the custom launcher directly.
 
-### What the Launcher Sets Automatically for Vulkan v6
+### What the Launcher Sets Automatically for Vulkan v6.1
 - Launches with `-gfx vk -luamimalloc`
 - Loads `VkLayer_intel_pcache_fix.dll` via `VK_ADD_IMPLICIT_LAYER_PATH`
+- Separate one-click buttons for **Bloom ON** (`INTEL_NO_BLOOM=0`) and **Bloom OFF** (`INTEL_NO_BLOOM=1`, +2–3% FPS, matches DX12)
+- Enables fullscreen resolution & Alt-Tab recovery (`INTEL_FIX_FS_RES=1`) with an exit display-mode restore safety net
 - Disables Steam's Vulkan overlay & Fossilize layers (`DISABLE_VK_LAYER_VALVE_steam_overlay_1=1`, `DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1`) which add overhead/stutter on Intel Iris Xe
-- Optional checkboxes (both **unchecked** by default):
-  - **Vulkan: Skip Compute Bloom (+2-3% FPS, matches DX12)** (`INTEL_NO_BLOOM=1`)
-  - **Vulkan: Disable RTSS Overlay Layer** (`DISABLE_RTSS_LAYER=1`)
+- Optional checkbox (unchecked by default): **Vulkan: Disable RTSS Overlay Layer** (`DISABLE_RTSS_LAYER=1`)
 - Also includes **DirectX 12 - Intel Safe** (`-nogfxgpuupload -nogfxindirectconstants -nogfxgpudriven -luamimalloc`) and **DirectX 11** fallbacks.
 
 ---
 
 ## Building From Source
 
-The layer is a single freestanding C file (`VkLayer_intel_pcache_fix.c`, zero CRT dependency, only links `kernel32`) compiled with **MinGW-w64 GCC**:
+The layer is a single freestanding C file (`VkLayer_intel_pcache_fix.c`, zero CRT dependency, only links `kernel32` and `user32`) compiled with **MinGW-w64 GCC**:
 
 ```cmd
 build.cmd
@@ -88,7 +89,7 @@ build.cmd
 
 Or manually:
 ```cmd
-gcc -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32
+gcc -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32 -luser32
 ```
 
 Every commit is also compiled automatically by GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)) with `-Wall -Wextra -Werror` so you can verify or download CI artifacts directly.

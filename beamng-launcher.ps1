@@ -88,11 +88,12 @@ if ([string]::IsNullOrWhiteSpace($GameExe) -or -not (Test-Path -LiteralPath $Gam
 
 $script:ChosenArgs = $null
 $script:UseVulkanFix = $false
+$script:VulkanNoBloom = $false
 $script:ShouldLaunch = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "BeamNG.drive Launcher"
-$form.Size = New-Object System.Drawing.Size(420, 468)
+$form.Size = New-Object System.Drawing.Size(420, 498)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -115,7 +116,7 @@ $title.AutoSize = $true
 $form.Controls.Add($title)
 
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6 Fix / DX12 Safe)"
+$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6.1 Fix / DX12 Safe)"
 $subtitle.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(180, 180, 190)
 $subtitle.Location = New-Object System.Drawing.Point(24, 48)
@@ -129,7 +130,8 @@ function New-LaunchButton {
         [System.Drawing.Color]$BgColor,
         [System.Drawing.Color]$HoverColor,
         [string[]]$LaunchArgs,
-        [bool]$VulkanFix = $false
+        [bool]$VulkanFix = $false,
+        [bool]$NoBloom = $false
     )
     $btn = New-Object System.Windows.Forms.Button
     $btn.Text = $Text
@@ -143,10 +145,11 @@ function New-LaunchButton {
     $btn.ForeColor = [System.Drawing.Color]::White
     $btn.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
     $btn.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $btn.Tag = @{ Args = $LaunchArgs; VulkanFix = $VulkanFix }
+    $btn.Tag = @{ Args = $LaunchArgs; VulkanFix = $VulkanFix; NoBloom = $NoBloom }
     $btn.Add_Click({
         $script:ChosenArgs = $this.Tag.Args
         $script:UseVulkanFix = $this.Tag.VulkanFix
+        $script:VulkanNoBloom = $this.Tag.NoBloom
         $script:ShouldLaunch = $true
         $form.Close()
     })
@@ -169,40 +172,41 @@ $btnDx12Breadcrumbs = New-LaunchButton `
     -LaunchArgs @("-gfx", "d3d12", "breadcrumbs", "-luamimalloc", "-nogfxgpuupload", "-nogfxindirectconstants", "-nogfxgpudriven")
 
 $btnVulkan = New-LaunchButton `
-    -Text "Launch (Vulkan v6 - Full GPU + FSR 3)" `
+    -Text "Launch (Vulkan v6.1 - Bloom ON)" `
     -Top 198 `
     -BgColor ([System.Drawing.Color]::FromArgb(0, 114, 224)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(20, 142, 255)) `
     -LaunchArgs @("-gfx", "vk", "-luamimalloc") `
-    -VulkanFix $true
+    -VulkanFix $true `
+    -NoBloom $false
+
+$btnVulkanNoBloom = New-LaunchButton `
+    -Text "Launch (Vulkan v6.1 - Bloom OFF, +2-3% FPS)" `
+    -Top 256 `
+    -BgColor ([System.Drawing.Color]::FromArgb(0, 88, 178)) `
+    -HoverColor ([System.Drawing.Color]::FromArgb(16, 118, 220)) `
+    -LaunchArgs @("-gfx", "vk", "-luamimalloc") `
+    -VulkanFix $true `
+    -NoBloom $true
 
 $btnDx11 = New-LaunchButton `
     -Text "Launch (DirectX 11 - Fallback)" `
-    -Top 256 `
+    -Top 314 `
     -BgColor ([System.Drawing.Color]::FromArgb(42, 42, 50)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(60, 60, 72)) `
     -LaunchArgs @("-gfx", "dx11", "-luamimalloc")
 
 $btnOfficial = New-LaunchButton `
     -Text "Open Official BeamNG Launcher (Support Tools)" `
-    -Top 314 `
+    -Top 372 `
     -BgColor ([System.Drawing.Color]::FromArgb(32, 32, 38)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(52, 52, 62)) `
     -LaunchArgs @()
 $btnOfficial.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
 
-$chkNoBloom = New-Object System.Windows.Forms.CheckBox
-$chkNoBloom.Text = "Vulkan: Skip Compute Bloom (+2-3% FPS, matches DX12)"
-$chkNoBloom.Location = New-Object System.Drawing.Point(24, 372)
-$chkNoBloom.Size = New-Object System.Drawing.Size(370, 22)
-$chkNoBloom.ForeColor = [System.Drawing.Color]::FromArgb(210, 210, 220)
-$chkNoBloom.BackColor = $form.BackColor
-$chkNoBloom.Checked = $false
-$form.Controls.Add($chkNoBloom)
-
 $chkNoRtss = New-Object System.Windows.Forms.CheckBox
 $chkNoRtss.Text = "Vulkan: Disable RTSS Overlay Layer (when OSD not needed)"
-$chkNoRtss.Location = New-Object System.Drawing.Point(24, 398)
+$chkNoRtss.Location = New-Object System.Drawing.Point(24, 430)
 $chkNoRtss.Size = New-Object System.Drawing.Size(370, 22)
 $chkNoRtss.ForeColor = [System.Drawing.Color]::FromArgb(210, 210, 220)
 $chkNoRtss.BackColor = $form.BackColor
@@ -245,7 +249,8 @@ if ($script:ShouldLaunch) {
         $env:INTEL_OPT_COPY_BATCH = "1"
         $env:INTEL_OPT_T2T = "1"
         $env:INTEL_OPT_WAIT_STAGE = "1"
-        $env:INTEL_NO_BLOOM = if ($chkNoBloom.Checked) { "1" } else { "0" }
+        $env:INTEL_FIX_FS_RES = "1"
+        $env:INTEL_NO_BLOOM = if ($script:VulkanNoBloom) { "1" } else { "0" }
         $env:DISABLE_VK_LAYER_VALVE_steam_overlay_1 = "1"
         $env:DISABLE_VK_LAYER_VALVE_steam_fossilize_1 = "1"
         if ($chkNoRtss.Checked) {
@@ -262,6 +267,7 @@ if ($script:ShouldLaunch) {
         Remove-Item Env:INTEL_OPT_COPY_BATCH -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_OPT_T2T -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_OPT_WAIT_STAGE -ErrorAction SilentlyContinue
+        Remove-Item Env:INTEL_FIX_FS_RES -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_NO_BLOOM -ErrorAction SilentlyContinue
         Remove-Item Env:DISABLE_RTSS_LAYER -ErrorAction SilentlyContinue
     }
@@ -276,5 +282,14 @@ if ($script:ShouldLaunch) {
     if (-not $NoWait) {
         $startParams.Wait = $true
     }
-    Start-Process @startParams
+    try {
+        Start-Process @startParams
+    } finally {
+        if ($script:UseVulkanFix -and -not $NoWait) {
+            try {
+                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DispRestore { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int ChangeDisplaySettingsExW(string d, IntPtr m, IntPtr h, uint f, IntPtr p); }' -ErrorAction SilentlyContinue
+                [DispRestore]::ChangeDisplaySettingsExW($null, [IntPtr]::Zero, [IntPtr]::Zero, 0, [IntPtr]::Zero) | Out-Null
+            } catch {}
+        }
+    }
 }
