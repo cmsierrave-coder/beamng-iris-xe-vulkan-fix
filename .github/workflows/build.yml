@@ -1,0 +1,53 @@
+name: Build Vulkan Layer
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Compile VkLayer_intel_pcache_fix.dll
+        run: |
+          & C:\msys64\mingw64\bin\gcc.exe -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o VkLayer_intel_pcache_fix.dll VkLayer_intel_pcache_fix.c -lkernel32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-FileHash VkLayer_intel_pcache_fix.dll -Algorithm SHA256).Hash
+
+      - name: Validate launcher PowerShell syntax and JSON manifest
+        run: |
+          $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path beamng-launcher.ps1), [ref]$null, [ref]$errs)
+          if ($errs.Count -gt 0) { $errs | Format-List; exit 1 }
+          $null = Get-Content VkLayer_intel_pcache_fix.json -Raw | ConvertFrom-Json
+
+      - name: Package release zip
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/reg | Out-Null
+          Copy-Item VkLayer_intel_pcache_fix.dll, VkLayer_intel_pcache_fix.json, beamng-launcher.ps1, beamng-launcher.cmd, README.md, LICENSE dist/
+          Copy-Item reg/*.reg dist/reg/
+          Compress-Archive -Path dist/* -DestinationPath beamng-iris-xe-vulkan-fix-win64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: beamng-iris-xe-vulkan-fix-win64
+          path: beamng-iris-xe-vulkan-fix-win64.zip

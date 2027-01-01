@@ -1,0 +1,7 @@
+# Compiled binaries & release archives (distributed via GitHub Releases)
+*.dll
+*.zip
+*.log
+launcher-config.txt
+.DS_Store
+Thumbs.db
