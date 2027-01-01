@@ -129,6 +129,7 @@ __declspec(dllimport) void     AcquireSRWLockShared(SRWLOCK* SRWLock);
 __declspec(dllimport) void     ReleaseSRWLockShared(SRWLOCK* SRWLock);
 __declspec(dllimport) uint32_t GetEnvironmentVariableA(const char* lpName, char* lpBuffer, uint32_t nSize);
 __declspec(dllimport) uint32_t GetTickCount(void);
+__declspec(dllimport) uint32_t GetCurrentProcessId(void);
 __declspec(dllimport) void*    CreateFileA(const char* lpFileName, uint32_t dwDesiredAccess, uint32_t dwShareMode,
                                            void* lpSecurityAttributes, uint32_t dwCreationDisposition,
                                            uint32_t dwFlagsAndAttributes, void* hTemplateFile);
@@ -146,6 +147,8 @@ __declspec(dllimport) PFN_UnhandledExceptionFilter SetUnhandledExceptionFilter(P
 
 __declspec(dllimport) int32_t  GetWindowLongW(void* hWnd, int32_t nIndex);
 __declspec(dllimport) void*    GetForegroundWindow(void);
+__declspec(dllimport) uint32_t GetWindowThreadProcessId(void* hWnd, uint32_t* lpdwProcessId);
+__declspec(dllimport) int32_t  GetClassNameW(void* hWnd, uint16_t* lpClassName, int32_t nMaxCount);
 __declspec(dllimport) int      IsIconic(void* hWnd);
 __declspec(dllimport) int      GetWindowRect(void* hWnd, RECT_Min* lpRect);
 __declspec(dllimport) int      SetWindowPos(void* hWnd, void* hWndInsertAfter, int32_t X, int32_t Y,
@@ -693,6 +696,7 @@ typedef struct {
     uint32_t mismatch_since;
     uint32_t last_apply_ms;
     uint32_t last_fg_regain_ms;
+    uint32_t lost_fg_since;
     uint32_t auto_recoveries;
     uint16_t dev_name[32];
 } FsState;
@@ -838,10 +842,42 @@ static void fs_ensure_crash_guard(void) {
     }
 }
 
+static int wcs_eq_ascii(const uint16_t* w, const char* a) {
+    while (*w && *a) {
+        if (*w != (uint16_t)(unsigned char)*a) return 0;
+        w++; a++;
+    }
+    return (*w == 0 && *a == 0);
+}
+
+static int fs_is_transient_overlay(void* fg_hwnd) {
+    if (!fg_hwnd) return 1;
+    uint32_t fg_pid = 0;
+    GetWindowThreadProcessId(fg_hwnd, &fg_pid);
+    if (fg_pid == GetCurrentProcessId()) return 1;
+
+    uint16_t cls[64];
+    my_memzero(cls, sizeof(cls));
+    if (GetClassNameW(fg_hwnd, cls, 64) > 0) {
+        /* Ignore Windows 10/11 volume/brightness flyout OSD, taskbar, notifications, Game Bar */
+        if (wcs_eq_ascii(cls, "NativeHWNDHost") ||
+            wcs_eq_ascii(cls, "Shell_TrayWnd") ||
+            wcs_eq_ascii(cls, "Shell_SecondaryTrayWnd") ||
+            wcs_eq_ascii(cls, "NotifyIconOverflowWindow") ||
+            wcs_eq_ascii(cls, "TopLevelWindowForOverflowXamlIsland") ||
+            wcs_eq_ascii(cls, "XamlExplorerHostIslandWindow") ||
+            wcs_eq_ascii(cls, "Windows.UI.Core.CoreWindow") ||
+            wcs_eq_ascii(cls, "ApplicationFrameWindow")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static uint32_t fs_watch_thread(void* param) {
     (void)param;
     while (!__atomic_load_n(&g_fs_stop, __ATOMIC_ACQUIRE)) {
-        Sleep(50u);
+        Sleep(100u);
         if (__atomic_load_n(&g_fs_stop, __ATOMIC_ACQUIRE)) break;
         if (!__atomic_load_n(&g_fs.active, __ATOMIC_ACQUIRE)) continue;
 
@@ -850,18 +886,35 @@ static uint32_t fs_watch_thread(void* param) {
             ReleaseSRWLockExclusive(&g_fs_lock);
             continue;
         }
-        int fg = (GetForegroundWindow() == g_fs.hwnd && !IsIconic(g_fs.hwnd));
+        void* fg_hwnd = GetForegroundWindow();
+        int iconic = IsIconic(g_fs.hwnd);
+        int fg = (!iconic && fg_hwnd == g_fs.hwnd);
         uint32_t now = GetTickCount();
 
         if (!fg) {
+            /* If not minimized and foreground is NULL, same process, or Windows volume/OSD flyout,
+             * stay in fullscreen mode so pressing Volume Up/Down NEVER flashes black! */
+            if (!iconic && fs_is_transient_overlay(fg_hwnd)) {
+                g_fs.lost_fg_since = 0;
+                ReleaseSRWLockExclusive(&g_fs_lock);
+                continue;
+            }
             if (g_fs.was_fg) {
-                g_fs.was_fg = 0;
-                g_fs.mismatch_since = 0;
-                fs_restore_desktop_locked();
+                uint32_t wait_ms = iconic ? 150u : 500u;
+                if (g_fs.lost_fg_since == 0) {
+                    g_fs.lost_fg_since = now ? now : 1u;
+                } else if ((uint32_t)(now - g_fs.lost_fg_since) >= wait_ms) {
+                    g_fs.was_fg = 0;
+                    g_fs.lost_fg_since = 0;
+                    g_fs.mismatch_since = 0;
+                    fs_restore_desktop_locked();
+                }
             }
             ReleaseSRWLockExclusive(&g_fs_lock);
             continue;
         }
+
+        g_fs.lost_fg_since = 0;
 
         /* Foreground: verify window did not switch to windowed mode */
         uint32_t style = (uint32_t)GetWindowLongW(g_fs.hwnd, GWL_STYLE_W);
@@ -875,13 +928,13 @@ static uint32_t fs_watch_thread(void* param) {
         }
 
         if (!g_fs.was_fg) {
-            /* Focus gained / Alt-Tab back in: immediately apply target fullscreen mode */
+            /* Real focus regain (Alt-Tab back in): only switch if display mode actually differs */
             g_fs.was_fg = 1;
             g_fs.seen_fg = 1;
             g_fs.last_fg_regain_ms = now ? now : 1u;
             g_fs.mismatch_since = 0;
             g_fs.auto_recoveries = 0;
-            fs_apply_mode_locked(1);
+            fs_apply_mode_locked(0);
             ReleaseSRWLockExclusive(&g_fs_lock);
             continue;
         }
@@ -900,7 +953,7 @@ static uint32_t fs_watch_thread(void* param) {
                                (g_fs.last_apply_ms == 0 || (uint32_t)(now - g_fs.last_apply_ms) >= 1500u)) {
                         g_fs.mismatch_since = 0;
                         g_fs.auto_recoveries++;
-                        fs_apply_mode_locked(1);
+                        fs_apply_mode_locked(0);
                     }
                 } else {
                     g_fs.mismatch_since = 0;
@@ -1290,7 +1343,7 @@ static VkResult my_vkCreateDevice(VkPhysicalDevice physicalDevice, const void* p
             }
         }
         ReleaseSRWLockExclusive(&g_table_lock);
-        layer_log("vkCreateDevice OK (v6.1: bindless16k+fsr3+async+nodiag+baropt+copybatch+t2t+waitstage+fsres)");
+        layer_log("vkCreateDevice OK (v6.1.1: bindless16k+fsr3+async+nodiag+baropt+copybatch+t2t+waitstage+fsres)");
     }
     return res;
 }
