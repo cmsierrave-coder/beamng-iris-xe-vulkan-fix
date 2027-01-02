@@ -13,7 +13,7 @@ if not defined GCC (
 )
 
 echo Compiling VkLayer_intel_pcache_fix.dll using %GCC% ...
-"%GCC%" -O2 -Wall -Wextra -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o "%~dp0VkLayer_intel_pcache_fix.dll" "%~dp0VkLayer_intel_pcache_fix.c" -lkernel32 -luser32
+"%GCC%" -O2 -Wall -Wextra -Werror -fno-builtin -nostdlib -mno-stack-arg-probe -shared "-Wl,--entry=DllMain" -o "%~dp0VkLayer_intel_pcache_fix.dll" "%~dp0VkLayer_intel_pcache_fix.c" -lkernel32 -luser32
 if errorlevel 1 (
     echo [ERROR] Compilation failed.
     exit /b 1

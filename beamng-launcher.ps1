@@ -93,7 +93,7 @@ $script:ShouldLaunch = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "BeamNG.drive Launcher"
-$form.Size = New-Object System.Drawing.Size(420, 498)
+$form.Size = New-Object System.Drawing.Size(420, 578)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -116,7 +116,7 @@ $title.AutoSize = $true
 $form.Controls.Add($title)
 
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6.1 Fix / DX12 Safe)"
+$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6.2 Fix / DX12 Safe)"
 $subtitle.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(180, 180, 190)
 $subtitle.Location = New-Object System.Drawing.Point(24, 48)
@@ -172,7 +172,7 @@ $btnDx12Breadcrumbs = New-LaunchButton `
     -LaunchArgs @("-gfx", "d3d12", "breadcrumbs", "-luamimalloc", "-nogfxgpuupload", "-nogfxindirectconstants", "-nogfxgpudriven")
 
 $btnVulkan = New-LaunchButton `
-    -Text "Launch (Vulkan v6.1 - Bloom ON)" `
+    -Text "Launch (Vulkan v6.2 - Bloom ON)" `
     -Top 198 `
     -BgColor ([System.Drawing.Color]::FromArgb(0, 114, 224)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(20, 142, 255)) `
@@ -181,7 +181,7 @@ $btnVulkan = New-LaunchButton `
     -NoBloom $false
 
 $btnVulkanNoBloom = New-LaunchButton `
-    -Text "Launch (Vulkan v6.1 - Bloom OFF, +2-3% FPS)" `
+    -Text "Launch (Vulkan v6.2 - Bloom OFF, +2-3% FPS)" `
     -Top 256 `
     -BgColor ([System.Drawing.Color]::FromArgb(0, 88, 178)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(16, 118, 220)) `
@@ -213,6 +213,166 @@ $chkNoRtss.BackColor = $form.BackColor
 $chkNoRtss.Checked = $false
 $form.Controls.Add($chkNoRtss)
 
+function Format-CacheSize {
+    param([long]$Bytes)
+    if ($Bytes -ge 1MB) {
+        return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:0.0} MB", ($Bytes / 1MB))
+    } elseif ($Bytes -ge 1KB) {
+        return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:0} KB", [Math]::Round($Bytes / 1KB))
+    } else {
+        return "$Bytes B"
+    }
+}
+
+$localAppData = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $env:LOCALAPPDATA
+} else {
+    [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+}
+$script:ShaderCacheDir = Join-Path $localAppData "BeamNG\BeamNG.drive\current\temp\shaders"
+$script:VkCachePath    = Join-Path $script:ShaderCacheDir "pipelinecache.vk.db"
+$script:NullCachePath  = Join-Path $script:ShaderCacheDir "intel_vk_null_pcache.bin"
+$script:LayerDllPath   = Join-Path $PSScriptRoot "VkLayer_intel_pcache_fix.dll"
+
+$divider = New-Object System.Windows.Forms.Panel
+$divider.Location = New-Object System.Drawing.Point(24, 460)
+$divider.Size = New-Object System.Drawing.Size(356, 1)
+$divider.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 62)
+$form.Controls.Add($divider)
+
+$script:LblCacheStatus = New-Object System.Windows.Forms.Label
+$script:LblCacheStatus.Location = New-Object System.Drawing.Point(24, 469)
+$script:LblCacheStatus.Size = New-Object System.Drawing.Size(366, 18)
+$script:LblCacheStatus.AutoSize = $false
+$script:LblCacheStatus.AutoEllipsis = $true
+$script:LblCacheStatus.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
+$script:LblCacheStatus.ForeColor = [System.Drawing.Color]::FromArgb(175, 178, 190)
+$form.Controls.Add($script:LblCacheStatus)
+
+function Update-VulkanCacheStatus {
+    $dllOk = Test-Path -LiteralPath $script:LayerDllPath
+    $dllTag = if ($dllOk) { "v6.2 DLL OK" } else { "v6.2 DLL MISSING" }
+
+    $vkSize = 0L
+    $hasVk = $false
+    if (Test-Path -LiteralPath $script:VkCachePath) {
+        try {
+            $vkSize = (Get-Item -LiteralPath $script:VkCachePath -ErrorAction Stop).Length
+            $hasVk = $true
+        } catch {}
+    }
+
+    $nullSize = 0L
+    $hasNull = $false
+    if (Test-Path -LiteralPath $script:NullCachePath) {
+        try {
+            $nullSize = (Get-Item -LiteralPath $script:NullCachePath -ErrorAction Stop).Length
+            $hasNull = $true
+        } catch {}
+    }
+
+    if ($hasVk -and $hasNull) {
+        $cacheText = "{0} + FSR3 {1}" -f (Format-CacheSize $vkSize), (Format-CacheSize $nullSize)
+    } elseif ($hasVk) {
+        $cacheText = "{0} + FSR3 empty" -f (Format-CacheSize $vkSize)
+    } elseif ($hasNull) {
+        $cacheText = "Main empty + FSR3 {0}" -f (Format-CacheSize $nullSize)
+    } else {
+        $cacheText = "Empty (will build on first run)"
+    }
+
+    $script:LblCacheStatus.Text = "$dllTag | Vulkan Cache: $cacheText"
+    if (-not $dllOk) {
+        $script:LblCacheStatus.ForeColor = [System.Drawing.Color]::FromArgb(245, 130, 110)
+    } elseif ($hasVk -or $hasNull) {
+        $script:LblCacheStatus.ForeColor = [System.Drawing.Color]::FromArgb(155, 212, 175)
+    } else {
+        $script:LblCacheStatus.ForeColor = [System.Drawing.Color]::FromArgb(175, 178, 190)
+    }
+}
+
+$btnClearCache = New-Object System.Windows.Forms.Button
+$btnClearCache.Text = "Clear Vulkan Shader Cache"
+$btnClearCache.Location = New-Object System.Drawing.Point(24, 494)
+$btnClearCache.Size = New-Object System.Drawing.Size(356, 30)
+$btnClearCache.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$btnClearCache.FlatAppearance.BorderSize = 1
+$btnClearCache.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(65, 65, 75)
+$btnClearCache.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(72, 42, 46)
+$btnClearCache.BackColor = [System.Drawing.Color]::FromArgb(38, 38, 46)
+$btnClearCache.ForeColor = [System.Drawing.Color]::FromArgb(225, 225, 232)
+$btnClearCache.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$btnClearCache.Cursor = [System.Windows.Forms.Cursors]::Hand
+$btnClearCache.Add_Click({
+    if (Get-Process -Name "BeamNG.drive.x64" -ErrorAction SilentlyContinue) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "BeamNG.drive.x64.exe is currently running.`n`nClose the game completely before clearing the Vulkan shader cache.",
+            "BeamNG.drive Is Running",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        ) | Out-Null
+        return
+    }
+
+    $existing = @($script:VkCachePath, $script:NullCachePath) | Where-Object { Test-Path -LiteralPath $_ }
+    if ($existing.Count -eq 0) {
+        Update-VulkanCacheStatus
+        [System.Windows.Forms.MessageBox]::Show(
+            "Vulkan shader cache is already empty.",
+            "Clear Vulkan Shader Cache",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information
+        ) | Out-Null
+        return
+    }
+
+    $confirm = [System.Windows.Forms.MessageBox]::Show(
+        "Delete the Vulkan shader cache files?`n`n  - pipelinecache.vk.db`n  - intel_vk_null_pcache.bin`n`nOnly use this after an Intel GPU driver update or if you experience corrupted shaders. Your next map load will be slower while caches rebuild.",
+        "Clear Vulkan Shader Cache",
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Warning,
+        [System.Windows.Forms.MessageBoxDefaultButton]::Button2
+    )
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) {
+        return
+    }
+
+    if (Get-Process -Name "BeamNG.drive.x64" -ErrorAction SilentlyContinue) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "BeamNG.drive.x64.exe is currently running.`n`nClose the game completely before clearing the Vulkan shader cache.",
+            "BeamNG.drive Is Running",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        ) | Out-Null
+        return
+    }
+
+    $failedFiles = New-Object System.Collections.Generic.List[string]
+    foreach ($f in @($script:VkCachePath, $script:NullCachePath)) {
+        if (Test-Path -LiteralPath $f) {
+            try {
+                Remove-Item -LiteralPath $f -Force -ErrorAction Stop
+            } catch {
+                $failedFiles.Add((Split-Path $f -Leaf))
+            }
+        }
+    }
+
+    Update-VulkanCacheStatus
+
+    if ($failedFiles.Count -gt 0) {
+        [System.Windows.Forms.MessageBox]::Show(
+            ("Could not delete: {0}`nMake sure BeamNG.drive is closed and try again." -f ($failedFiles -join ", ")),
+            "Clear Vulkan Shader Cache",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    }
+})
+$form.Controls.Add($btnClearCache)
+
+Update-VulkanCacheStatus
+
 $form.AcceptButton = $btnVulkan
 $form.Add_KeyDown({
     if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
@@ -242,10 +402,12 @@ if ($script:ShouldLaunch) {
         }
         $env:VK_ADD_IMPLICIT_LAYER_PATH = $PSScriptRoot
         $env:ENABLE_INTEL_PCACHE_FIX = "1"
-        $env:INTEL_PCACHE_FIX_MODE = "skip"
+        $env:INTEL_PCACHE_FIX_MODE = "exclusive"
+        $env:INTEL_NULL_PCACHE = "1"
+        $env:INTEL_NO_FSE = "1"
+        $env:INTEL_OPT_BARRIERS = "1"
         $env:INTEL_ASYNC_SUBMIT = "1"
         $env:INTEL_NO_DIAG = "1"
-        $env:INTEL_OPT_BARRIERS = "2"
         $env:INTEL_OPT_COPY_BATCH = "1"
         $env:INTEL_OPT_T2T = "1"
         $env:INTEL_OPT_WAIT_STAGE = "1"
@@ -253,22 +415,29 @@ if ($script:ShouldLaunch) {
         $env:INTEL_NO_BLOOM = if ($script:VulkanNoBloom) { "1" } else { "0" }
         $env:DISABLE_VK_LAYER_VALVE_steam_overlay_1 = "1"
         $env:DISABLE_VK_LAYER_VALVE_steam_fossilize_1 = "1"
+        $env:EOS_OVERLAY_DISABLE_VULKAN_WIN64 = "1"
         if ($chkNoRtss.Checked) {
             $env:DISABLE_RTSS_LAYER = "1"
         } else {
             Remove-Item Env:DISABLE_RTSS_LAYER -ErrorAction SilentlyContinue
         }
     } else {
+        Remove-Item Env:VK_ADD_IMPLICIT_LAYER_PATH -ErrorAction SilentlyContinue
         Remove-Item Env:ENABLE_INTEL_PCACHE_FIX -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_PCACHE_FIX_MODE -ErrorAction SilentlyContinue
+        Remove-Item Env:INTEL_NULL_PCACHE -ErrorAction SilentlyContinue
+        Remove-Item Env:INTEL_NO_FSE -ErrorAction SilentlyContinue
+        Remove-Item Env:INTEL_OPT_BARRIERS -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_ASYNC_SUBMIT -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_NO_DIAG -ErrorAction SilentlyContinue
-        Remove-Item Env:INTEL_OPT_BARRIERS -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_OPT_COPY_BATCH -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_OPT_T2T -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_OPT_WAIT_STAGE -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_FIX_FS_RES -ErrorAction SilentlyContinue
         Remove-Item Env:INTEL_NO_BLOOM -ErrorAction SilentlyContinue
+        Remove-Item Env:DISABLE_VK_LAYER_VALVE_steam_overlay_1 -ErrorAction SilentlyContinue
+        Remove-Item Env:DISABLE_VK_LAYER_VALVE_steam_fossilize_1 -ErrorAction SilentlyContinue
+        Remove-Item Env:EOS_OVERLAY_DISABLE_VULKAN_WIN64 -ErrorAction SilentlyContinue
         Remove-Item Env:DISABLE_RTSS_LAYER -ErrorAction SilentlyContinue
     }
 
