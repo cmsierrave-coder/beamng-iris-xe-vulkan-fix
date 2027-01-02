@@ -116,7 +116,7 @@ $title.AutoSize = $true
 $form.Controls.Add($title)
 
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6.2 Fix / DX12 Safe)"
+$subtitle.Text = "Intel Iris Xe Custom Launcher (Vulkan v6.2.1 Fix / DX12 Safe)"
 $subtitle.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(180, 180, 190)
 $subtitle.Location = New-Object System.Drawing.Point(24, 48)
@@ -172,7 +172,7 @@ $btnDx12Breadcrumbs = New-LaunchButton `
     -LaunchArgs @("-gfx", "d3d12", "breadcrumbs", "-luamimalloc", "-nogfxgpuupload", "-nogfxindirectconstants", "-nogfxgpudriven")
 
 $btnVulkan = New-LaunchButton `
-    -Text "Launch (Vulkan v6.2 - Bloom ON)" `
+    -Text "Launch (Vulkan v6.2.1 - Bloom ON)" `
     -Top 198 `
     -BgColor ([System.Drawing.Color]::FromArgb(0, 114, 224)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(20, 142, 255)) `
@@ -181,7 +181,7 @@ $btnVulkan = New-LaunchButton `
     -NoBloom $false
 
 $btnVulkanNoBloom = New-LaunchButton `
-    -Text "Launch (Vulkan v6.2 - Bloom OFF, +2-3% FPS)" `
+    -Text "Launch (Vulkan v6.2.1 - Bloom OFF, +2-3% FPS)" `
     -Top 256 `
     -BgColor ([System.Drawing.Color]::FromArgb(0, 88, 178)) `
     -HoverColor ([System.Drawing.Color]::FromArgb(16, 118, 220)) `
@@ -251,7 +251,7 @@ $form.Controls.Add($script:LblCacheStatus)
 
 function Update-VulkanCacheStatus {
     $dllOk = Test-Path -LiteralPath $script:LayerDllPath
-    $dllTag = if ($dllOk) { "v6.2 DLL OK" } else { "v6.2 DLL MISSING" }
+    $dllTag = if ($dllOk) { "v6.2.1 DLL OK" } else { "v6.2.1 DLL MISSING" }
 
     $vkSize = 0L
     $hasVk = $false

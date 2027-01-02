@@ -1,4 +1,4 @@
-# BeamNG.drive Intel Iris Xe Vulkan Fix (v6.2)
+# BeamNG.drive Intel Iris Xe Vulkan Fix (v6.2.1)
 
 A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache_fix.dll`) and custom launcher that fixes crashes, exploding triangle artifacts, slow cold/warm shader loading, fullscreen/Volume-OSD black flashes, AMD FSR 3 initialization errors, and GPU under-utilization in **BeamNG.drive (v0.41+)** on **Intel Gen12 Iris Xe** integrated GPUs (`igvk64.dll`) — without modifying any game files or lowering graphics quality.
 
@@ -19,7 +19,7 @@ A lightweight, zero-CRT Windows x64 Vulkan implicit layer (`VkLayer_intel_pcache
 
 ---
 
-## What It Fixes (10 Fixes in v6.2)
+## What It Fixes (10 Fixes in v6.2.1)
 
 | # | Issue on Intel Iris Xe (`igvk64.dll`) | Fix in `VkLayer_intel_pcache_fix` | Toggle (Env Var) |
 |---|---|---|---|
@@ -86,6 +86,11 @@ Verified live on **BeamNG.drive v0.41** (`Fullscreen 1366×768 / 1360×768 @ 120
 | **`Win+Tab` / 3-finger Task View → App → BeamNG** | Black-screen storm / Task View bounce-back | **Exactly `2` flips** (`SW_MINIMIZE`, `0` extra flips switching apps, `~203 ms` return, `0` black frames — matches DX12 Safe!) |
 | **Khronos Vulkan Validation Layer** | Barrier/wait-stage VUIDs | **`0` layer VUIDs** (0 barrier, 0 wait-stage, 0 swapchain/FSE, 0 pcache, 0 CopyBuffer/T2T/CB errors) |
 
+### What's New in v6.2.1
+- **Zero-Throwaway `Win+Tab` / 3-Finger Task View Transitions:** Waits briefly (`IsIconic`) after `ShowWindowAsync(SW_MINIMIZE)` before restoring `1920×1080` so BeamNG skips outgoing throwaway `1920×1080` swapchain & FSR 3 rebuilds, and adds minimized-stub (`199×34`) and stale in-flight native swapchain guards on return — verified **`disp_flips = 2`, `disarms = 0`, `black = 0`**.
+- **FSR 3 Cache Write Deduplication (`null_pcache_saved_sz`):** Compares queried cache blob size before serializing `intel_vk_null_pcache.bin`, skipping redundant `275 KB` SSD writes across Alt-Tab / `Win+Tab` / shutdown when the cache hasn't grown.
+- **Verified Head-to-Head (`1360×768`, vanilla `scintilla`, FSR 3 `0.41`, Lighting High, SSAO ON, Sharpness `0.20`):** Vulkan `v6.2` achieves **`24.36 FPS`** (`46.18 ms` RTSS frametime, **`10.17 s`** level load) vs clean DX12 Safe's **`23.09 FPS`** (`54.12 ms` RTSS frametime, **`14.48 s`** level load).
+
 ---
 
 ## Quick Start
@@ -93,7 +98,7 @@ Verified live on **BeamNG.drive v0.41** (`Fullscreen 1366×768 / 1360×768 @ 120
 ### Option A — Ready-to-Use Release Zip (Recommended)
 1. Download `beamng-iris-xe-vulkan-fix-win64.zip` from **[Releases](../../releases)** and extract it anywhere (for example `C:\Tools\beamng-iris-xe-vulkan-fix\`).
 2. Double-click **`beamng-launcher.cmd`** (it automatically detects your Steam `BeamNG.drive.exe` across all Steam library folders, or lets you browse to it once).
-3. Click **`Launch (Vulkan v6.2 - Bloom ON)`** or **`Launch (Vulkan v6.2 - Bloom OFF, +2-3% FPS)`** (DX12 parity).
+3. Click **`Launch (Vulkan v6.2.1 - Bloom ON)`** or **`Launch (Vulkan v6.2.1 - Bloom OFF, +2-3% FPS)`** (DX12 parity).
 
 ### Option B — Integrate Directly into Steam
 In Steam → right-click **BeamNG.drive** → **Properties** → **General** → **Launch Options**:
@@ -102,7 +107,7 @@ In Steam → right-click **BeamNG.drive** → **Properties** → **General** →
 ```
 Now clicking **Play** in Steam opens the custom launcher directly.
 
-### What the Launcher Sets Automatically for Vulkan v6.2
+### What the Launcher Sets Automatically for Vulkan v6.2.1
 - Launches with `-gfx vk -luamimalloc`
 - Loads `VkLayer_intel_pcache_fix.dll` via `VK_ADD_IMPLICIT_LAYER_PATH`
 - Enables per-cache exclusive pipeline caching (`INTEL_PCACHE_FIX_MODE=exclusive`) + persistent FSR 3.1.4 `VK_NULL_HANDLE` caching (`INTEL_NULL_PCACHE=1`) for fast warm map loads
@@ -110,7 +115,7 @@ Now clicking **Play** in Steam opens the custom launcher directly.
 - Enables spec-clean barrier narrowing (`INTEL_OPT_BARRIERS=1`) plus CopyBatch, T2T elision, and swapchain wait-stage optimizations (`INTEL_OPT_COPY_BATCH=1`, `INTEL_OPT_T2T=1`, `INTEL_OPT_WAIT_STAGE=1`)
 - Separate one-click buttons for **Bloom ON** (`INTEL_NO_BLOOM=0`) and **Bloom OFF** (`INTEL_NO_BLOOM=1`, +2–3% FPS, matches DX12)
 - Enables Ghost-immune fullscreen resolution, DX12-parity `Win+Tab` / 3-finger Task View (`SW_MINIMIZE`), & Alt-Tab recovery (`INTEL_FIX_FS_RES=1`) with an exit display-mode restore safety net
-- Built-in live **Vulkan Cache Status** indicator (`v6.2 DLL` check + live sizes of `pipelinecache.vk.db` and `intel_vk_null_pcache.bin`) and a safety-checked **Clear Vulkan Shader Cache** button (Yes/No confirmation + running-game guard for post-driver-update maintenance)
+- Built-in live **Vulkan Cache Status** indicator (`v6.2.1 DLL` check + live sizes of `pipelinecache.vk.db` and `intel_vk_null_pcache.bin`) and a safety-checked **Clear Vulkan Shader Cache** button (Yes/No confirmation + running-game guard for post-driver-update maintenance)
 - Disables Steam's Vulkan overlay, Steam Fossilize, and the Epic Online Services Vulkan overlay (`DISABLE_VK_LAYER_VALVE_steam_overlay_1=1`, `DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1`, `EOS_OVERLAY_DISABLE_VULKAN_WIN64=1`) which add overhead/stutter on Intel Iris Xe
 - Optional checkbox (unchecked by default): **Vulkan: Disable RTSS Overlay Layer** (`DISABLE_RTSS_LAYER=1`)
 - Automatically clears all Vulkan layer and override environment variables when launching **DirectX 12 - Intel Safe** (`-nogfxgpuupload -nogfxindirectconstants -nogfxgpudriven -luamimalloc`), **DirectX 11**, or the **Official Launcher**.

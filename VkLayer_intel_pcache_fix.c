@@ -1,5 +1,5 @@
 /*
- * VK_LAYER_INTEL_pcache_fix (Production Build v6.2d)
+ * VK_LAYER_INTEL_pcache_fix (Production Build v6.2.1)
  * Fixes ten Intel Gen12 Iris Xe (igvk64.dll) / BeamNG.drive v0.41+ Vulkan bugs & bottlenecks:
  *   1. Pipeline cache concurrency crash & slow shader loading (igvk64.dll):
  *      - Deadlock-free per-VkPipelineCache SRWLOCK hierarchy (INTEL_PCACHE_FIX_MODE=exclusive default;
@@ -736,6 +736,7 @@ typedef struct DeviceEntry {
     SRWLOCK null_pcache_lock;
     volatile int null_pcache_dirty;
     volatile int null_pcache_hit_logged;
+    size_t null_pcache_saved_sz;
     char null_pcache_path[320];
     SRWLOCK pool_lock;
     CmdPoolSlot cmd_pools[MAX_CMD_POOLS];
@@ -800,7 +801,8 @@ static int build_null_pcache_path(char* out, size_t cap) {
 }
 
 static VkPipelineCache create_null_pcache(VkDevice dev, PFN_vkCreatePipelineCache fpCreate,
-                                          const char* path) {
+                                          const char* path, size_t* out_loaded_sz) {
+    if (out_loaded_sz) *out_loaded_sz = 0;
     if (!fpCreate) return VK_NULL_HANDLE;
     void* blob = (void*)0;
     size_t blob_sz = 0;
@@ -842,6 +844,7 @@ static VkPipelineCache create_null_pcache(VkDevice dev, PFN_vkCreatePipelineCach
 
     VkResult r = fpCreate(dev, &ci, (const void*)0, &pc);
     if (r == VK_SUCCESS && pc != VK_NULL_HANDLE) {
+        if (out_loaded_sz) *out_loaded_sz = blob_sz;
         layer_log(blob_sz > 0 ? "null_pcache: loaded persistent blob" : "null_pcache: created fresh cache");
     } else if (blob_sz > 0) {
         ci.initialDataSize = 0;
@@ -862,7 +865,7 @@ static VkPipelineCache create_null_pcache(VkDevice dev, PFN_vkCreatePipelineCach
 }
 
 static int save_null_pcache_blob(VkDevice dev, VkPipelineCache pc, const char* path,
-                                 PFN_vkGetPipelineCacheData fpGetData) {
+                                 PFN_vkGetPipelineCacheData fpGetData, size_t* io_saved_sz) {
     if (pc == VK_NULL_HANDLE || !path || !path[0] || !fpGetData) {
         layer_log("null_pcache: save skipped (missing handle/path/fn)");
         return 0;
@@ -880,6 +883,10 @@ static int save_null_pcache_blob(VkDevice dev, VkPipelineCache pc, const char* p
     if (sz > NULL_PCACHE_MAX_BYTES) {
         layer_log("null_pcache: save skipped (size > 32 MiB cap)");
         return 0;
+    }
+    if (io_saved_sz && *io_saved_sz > 0 && sz == *io_saved_sz) {
+        layer_log("null_pcache: unchanged (skipped redundant save)");
+        return 1;
     }
     void* buf = VirtualAlloc((void*)0, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!buf) {
@@ -907,6 +914,7 @@ static int save_null_pcache_blob(VkDevice dev, VkPipelineCache pc, const char* p
                 }
                 CloseHandle(h);
                 if (written_total == cap && MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING)) {
+                    if (io_saved_sz) *io_saved_sz = cap;
                     layer_log("null_pcache: saved persistent blob");
                     saved = 1;
                 } else {
@@ -929,7 +937,8 @@ static void save_null_pcache_if_dirty(DeviceEntry* e, VkDevice dev) {
     if (!__atomic_load_n(&e->null_pcache_dirty, __ATOMIC_ACQUIRE)) return;
     AcquireSRWLockExclusive(&e->null_pcache_lock);
     if (__atomic_load_n(&e->null_pcache_dirty, __ATOMIC_ACQUIRE)) {
-        if (save_null_pcache_blob(dev, e->null_pcache, e->null_pcache_path, e->next_get_pipeline_cache_data)) {
+        if (save_null_pcache_blob(dev, e->null_pcache, e->null_pcache_path,
+                                  e->next_get_pipeline_cache_data, &e->null_pcache_saved_sz)) {
             __atomic_store_n(&e->null_pcache_dirty, 0, __ATOMIC_RELEASE);
         }
     }
@@ -1340,6 +1349,7 @@ typedef struct {
     uint32_t regain_since;
     uint32_t fg_stable_since;
     uint32_t auto_recoveries;
+    int was_iconic;
     uint16_t dev_name[32];
 } FsState;
 
@@ -1592,6 +1602,7 @@ static uint32_t fs_watch_thread(void* param) {
 
         if (!fg) {
             g_fs.regain_since = 0;
+            if (iconic) g_fs.was_iconic = 1;
             if (!iconic && fs_is_transient_overlay(fg_hwnd)) {
                 g_fs.lost_fg_since = 0;
                 ReleaseSRWLockExclusive(&g_fs_lock);
@@ -1599,17 +1610,37 @@ static uint32_t fs_watch_thread(void* param) {
             }
             if (g_fs.was_fg) {
                 if (fg_is_taskview_imm) {
-                    /* Match DX12: minimize game window asynchronously + restore native 1920x1080 immediately
-                     * (0ms debounce) so WM_DISPLAYCHANGE never bounces focus back to a non-minimized BeamNG! */
+                    /* Match DX12: minimize game window asynchronously, wait up to 80ms for IsIconic
+                     * so GetClientRect()==(0,0) before restoring 1920x1080 (zero throwaway 1080p
+                     * swapchain/FSR3 rebuild and zero focus bounce-back)! */
                     g_fs.was_fg = 0;
                     g_fs.lost_fg_since = 0;
                     g_fs.mismatch_since = 0;
                     g_fs.fg_stable_since = 0;
-                    if (g_fs.hwnd && IsWindow(g_fs.hwnd) && !iconic) {
-                        ShowWindowAsync(g_fs.hwnd, SW_MINIMIZE_W);
+                    void* hwnd_to_min = g_fs.hwnd;
+                    int did_min = 0;
+                    if (hwnd_to_min && IsWindow(hwnd_to_min) && !iconic) {
+                        ShowWindowAsync(hwnd_to_min, SW_MINIMIZE_W);
+                        did_min = 1;
                         layer_log("fs_fix: Task View/switcher -> ShowWindowAsync(SW_MINIMIZE)");
                     }
-                    fs_restore_desktop_locked();
+                    if (did_min) {
+                        ReleaseSRWLockExclusive(&g_fs_lock);
+                        for (int k = 0; k < 8; ++k) {
+                            Sleep(10u);
+                            if (__atomic_load_n(&g_fs_stop, __ATOMIC_ACQUIRE) ||
+                                !IsWindow(hwnd_to_min) || IsIconic(hwnd_to_min)) {
+                                break;
+                            }
+                        }
+                        AcquireSRWLockExclusive(&g_fs_lock);
+                        if (g_fs.active && !g_fs.was_fg && g_fs.hwnd == hwnd_to_min) {
+                            if (IsIconic(hwnd_to_min)) g_fs.was_iconic = 1;
+                            fs_restore_desktop_locked();
+                        }
+                    } else {
+                        fs_restore_desktop_locked();
+                    }
                 } else {
                     uint32_t wait_ms = fg_is_shell_sw ? 150u : (iconic ? 200u : 750u);
                     if (g_fs.lost_fg_since == 0) {
@@ -1634,18 +1665,33 @@ static uint32_t fs_watch_thread(void* param) {
             fs_restore_desktop_locked();
             __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
             g_fs.swapchain = 0;
+            g_fs.was_iconic = 0;
             layer_log("fs_fix: disarmed (window gained caption/border)");
             ReleaseSRWLockExclusive(&g_fs_lock);
             continue;
         }
 
         if (!g_fs.was_fg) {
-            /* 200ms focus-regain settle prevents ping-pong mode flips during Task View / Alt-Tab animations */
-            if (g_fs.regain_since == 0) {
+            /* Returning from minimized (SW_MINIMIZE): Windows only un-minimizes on explicit user return,
+             * so apply target mode immediately (0ms settle) to beat BeamNG's render loop before it builds
+             * a throwaway 1920x1080 swapchain. Keep 200ms settle for non-iconic returns! */
+            int immediate_return = (exact_fg && g_fs.was_iconic);
+            if (immediate_return) {
+                g_fs.was_fg = 1;
+                g_fs.seen_fg = 1;
+                g_fs.was_iconic = 0;
+                g_fs.regain_since = 0;
+                g_fs.last_fg_regain_ms = now ? now : 1u;
+                g_fs.fg_stable_since = now ? now : 1u;
+                g_fs.mismatch_since = 0;
+                g_fs.auto_recoveries = 0;
+                fs_apply_mode_locked();
+            } else if (g_fs.regain_since == 0) {
                 g_fs.regain_since = now ? now : 1u;
             } else if ((uint32_t)(now - g_fs.regain_since) >= 200u) {
                 g_fs.was_fg = 1;
                 g_fs.seen_fg = 1;
+                g_fs.was_iconic = 0;
                 g_fs.regain_since = 0;
                 g_fs.last_fg_regain_ms = now ? now : 1u;
                 g_fs.fg_stable_since = exact_fg ? (now ? now : 1u) : 0;
@@ -1729,6 +1775,16 @@ static void fs_on_swapchain_created(VkInstance inst, VkDevice dev_vk, VkSwapchai
                          w >= 640u && h >= 480u);
     void* fg_hwnd = GetForegroundWindow();
     int iconic = IsIconic(hwnd);
+    if (g_fs.active && (iconic || w < 640u || h < 480u)) {
+        /* Never disarm on Win32 minimized/stub swapchains (e.g. 8x8 or 199x34 while iconic) */
+        g_fs.swapchain = sc;
+        g_fs.surface = surf;
+        g_fs.hwnd = hwnd;
+        if (iconic) g_fs.was_iconic = 1;
+        layer_log("fs_fix: minimized/stub swapchain (kept armed)");
+        ReleaseSRWLockExclusive(&g_fs_lock);
+        return;
+    }
     int fg = (!iconic && (fg_hwnd == hwnd || fs_is_ghost_hwnd(fg_hwnd) || (!fs_is_task_view_immediate_hwnd(fg_hwnd) && IsHungAppWindow(hwnd))));
     uint32_t now = GetTickCount();
     uint32_t best_hz = 0;
@@ -1753,6 +1809,7 @@ static void fs_on_swapchain_created(VkInstance inst, VkDevice dev_vk, VkSwapchai
         g_fs.fg_stable_since = (!iconic && fg_hwnd == hwnd) ? (now ? now : 1u) : 0;
         if (res_changed) g_fs.auto_recoveries = 0;
         g_fs.was_fg = fg;
+        g_fs.was_iconic = iconic;
         if (fg) g_fs.seen_fg = 1;
         __atomic_store_n(&g_fs.active, 1, __ATOMIC_RELEASE);
         fs_ensure_crash_guard();
@@ -1761,16 +1818,32 @@ static void fs_on_swapchain_created(VkInstance inst, VkDevice dev_vk, VkSwapchai
         if (fg) fs_apply_mode_locked();
     } else if (g_fs.active && is_borderless_style &&
                w == reg.dmPelsWidth && h == reg.dmPelsHeight &&
-               (!fg || !g_fs.was_fg || (g_fs.last_fg_regain_ms != 0 && (uint32_t)(now - g_fs.last_fg_regain_ms) < 1500u))) {
+               (!cur_matches || !fg || fg_hwnd != hwnd || !g_fs.was_fg ||
+                !__atomic_load_n(&g_fs.applied, __ATOMIC_ACQUIRE) ||
+                (g_fs.last_fg_regain_ms != 0 && (uint32_t)(now - g_fs.last_fg_regain_ms) < 6000u) ||
+                (g_fs.last_apply_ms != 0 && (uint32_t)(now - g_fs.last_apply_ms) < 6000u))) {
         g_fs.swapchain = sc;
         g_fs.surface = surf;
         g_fs.hwnd = hwnd;
-        if (fg && g_fs.was_fg) {
+        if (cur_ok && cur.dmPelsWidth == g_fs.w && cur.dmPelsHeight == g_fs.h) {
+            /* Target fullscreen mode is already active; this 1920x1080 swapchain was stale/in-flight */
+            g_fs.mismatch_since = 0;
+            layer_log("fs_fix: stale in-flight native swapchain while target mode active (kept armed)");
+        } else if (fg && (g_fs.was_fg || (g_fs.was_iconic && !iconic && fg_hwnd == hwnd))) {
+            if (!g_fs.was_fg) {
+                g_fs.was_fg = 1;
+                g_fs.seen_fg = 1;
+                g_fs.was_iconic = 0;
+                g_fs.regain_since = 0;
+                g_fs.last_fg_regain_ms = now ? now : 1u;
+                g_fs.fg_stable_since = now ? now : 1u;
+                g_fs.auto_recoveries = 0;
+            }
             g_fs.mismatch_since = 0;
             layer_log("fs_fix: focus-regain native swapchain -> restoring target fullscreen mode");
             fs_apply_mode_locked();
         } else {
-            /* Keep armed; if fg just returned, fs_watch_thread's 200ms settle will apply target mode cleanly */
+            /* Keep armed; if fg just returned, fs_watch_thread's settle will apply target mode cleanly */
             layer_log("fs_fix: background/transition native swapchain (kept armed for return)");
         }
     } else {
@@ -1778,6 +1851,7 @@ static void fs_on_swapchain_created(VkInstance inst, VkDevice dev_vk, VkSwapchai
             fs_restore_desktop_locked();
             __atomic_store_n(&g_fs.active, 0, __ATOMIC_RELEASE);
             g_fs.swapchain = 0;
+            g_fs.was_iconic = 0;
             layer_log("fs_fix: disarmed (native/windowed swapchain)");
             if (is_borderless_style && w == reg.dmPelsWidth && h == reg.dmPelsHeight) {
                 RECT_Min nrc = { 0, 0, (int32_t)w, (int32_t)h };
@@ -1813,6 +1887,7 @@ static void fs_shutdown_cleanup_scoped(VkInstance match_inst, VkDevice match_dev
     g_fs.hwnd = (void*)0;
     g_fs.device = (VkDevice)0;
     g_fs.instance = (VkInstance)0;
+    g_fs.was_iconic = 0;
     ReleaseSRWLockExclusive(&g_fs_lock);
     if (th) {
         WaitForSingleObject(th, 250u);
@@ -2243,14 +2318,15 @@ static VkResult my_vkCreateDevice(VkPhysicalDevice physicalDevice, const void* p
 
         /* Fix #1: Create persistent private VkPipelineCache for VK_NULL_HANDLE pipelines (outside g_table_lock) */
         VkPipelineCache null_pc = VK_NULL_HANDLE;
+        size_t null_loaded_sz = 0;
         char null_path[320];
         my_memzero(null_path, sizeof(null_path));
         PFN_vkCreatePipelineCache fn_cpc = (PFN_vkCreatePipelineCache)fpGdpa(dev, "vkCreatePipelineCache");
         if (g_null_pcache && g_mode != 2 && fn_cpc) {
             if (build_null_pcache_path(null_path, sizeof(null_path))) {
-                null_pc = create_null_pcache(dev, fn_cpc, null_path);
+                null_pc = create_null_pcache(dev, fn_cpc, null_path, &null_loaded_sz);
             } else {
-                null_pc = create_null_pcache(dev, fn_cpc, (const char*)0);
+                null_pc = create_null_pcache(dev, fn_cpc, (const char*)0, &null_loaded_sz);
             }
         }
 
@@ -2337,6 +2413,7 @@ static VkResult my_vkCreateDevice(VkPhysicalDevice physicalDevice, const void* p
                 e->null_pcache = null_pc;
                 e->null_pcache_dirty = 0;
                 e->null_pcache_hit_logged = 0;
+                e->null_pcache_saved_sz = null_loaded_sz;
                 my_str_copy(e->null_pcache_path, sizeof(e->null_pcache_path), null_path);
 
                 DeviceEntry* cur_prim = __atomic_load_n(&g_primary_dev, __ATOMIC_RELAXED);
@@ -2348,7 +2425,7 @@ static VkResult my_vkCreateDevice(VkPhysicalDevice physicalDevice, const void* p
         }
         ReleaseSRWLockExclusive(&g_table_lock);
         if (injected_fse) layer_log("vkCreateDevice: enabled VK_EXT_full_screen_exclusive (Fix #10)");
-        layer_log("vkCreateDevice OK (v6.2d: pcache_perlock+nullpc32m+bindless16k+fsr3+async+nodiag+baropt1+lazycb+nodrawhook+wait1c00+fsres_optb_min+nofse)");
+        layer_log("vkCreateDevice OK (v6.2.1c: pcache_perlock+nullpc32m_dedup+bindless16k+fsr3+async+nodiag+baropt1+lazycb+nodrawhook+wait1c00+fsres_optb_minstub6s+nofse)");
     }
     return res;
 }
@@ -2365,6 +2442,7 @@ static void my_vkDestroyDevice(VkDevice device, const void* pAllocator) {
     PFN_vkDestroyPipelineCache fpDestroyPc = (PFN_vkDestroyPipelineCache)0;
     VkPipelineCache null_pc = VK_NULL_HANDLE;
     int null_dirty = 0;
+    size_t null_saved_sz = 0;
     char null_path[320];
     my_memzero(null_path, sizeof(null_path));
 
@@ -2376,6 +2454,7 @@ static void my_vkDestroyDevice(VkDevice device, const void* pAllocator) {
             fpDestroyPc = g_devices[i].next_destroy_pipeline_cache;
             null_pc = g_devices[i].null_pcache;
             null_dirty = __atomic_load_n(&g_devices[i].null_pcache_dirty, __ATOMIC_ACQUIRE);
+            null_saved_sz = g_devices[i].null_pcache_saved_sz;
             my_str_copy(null_path, sizeof(null_path), g_devices[i].null_pcache_path);
             int was_primary = (__atomic_load_n(&g_primary_dev, __ATOMIC_RELAXED) == &g_devices[i]);
             my_memzero(&g_devices[i], sizeof(g_devices[i]));
@@ -2398,7 +2477,7 @@ static void my_vkDestroyDevice(VkDevice device, const void* pAllocator) {
     /* Persist and destroy private VK_NULL_HANDLE pipeline cache BEFORE destroying VkDevice */
     if (null_pc != VK_NULL_HANDLE) {
         if (null_dirty) {
-            save_null_pcache_blob(device, null_pc, null_path, fpGetData);
+            save_null_pcache_blob(device, null_pc, null_path, fpGetData, &null_saved_sz);
         } else {
             layer_log("null_pcache: destroy (clean/already saved)");
         }

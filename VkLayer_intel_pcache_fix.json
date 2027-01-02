@@ -5,8 +5,8 @@
     "type": "GLOBAL",
     "library_path": ".\\VkLayer_intel_pcache_fix.dll",
     "api_version": "1.3.0",
-    "implementation_version": "8",
-    "description": "Intel Iris Xe BeamNG Vulkan v6.2: per-cache pcache + FSR3 null-pcache, bindless 16k, FSR3 pool, async, nodiag, barrier/copy/T2T/wait opt, FS recovery, no-FSE",
+    "implementation_version": "9",
+    "description": "Intel Iris Xe BeamNG Vulkan v6.2.1: per-cache pcache + FSR3 null-pcache, bindless 16k, FSR3 pool, async, nodiag, barrier/copy/T2T/wait opt, FS recovery, no-FSE",
     "functions": {
       "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
       "vkGetDeviceProcAddr": "vkGetDeviceProcAddr"
